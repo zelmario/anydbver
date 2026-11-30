@@ -38,6 +38,12 @@ func CreatePMMContainer(logger *log.Logger, namespace string, name string, cmd s
 		cmd_args = append(cmd_args, "-p", ":"+pmmPort)
 	}
 
+	// PMM 3.11 turned on Grafana's password policy (12+ chars, upper case, a
+	// symbol), so the grafana-cli reset below refuses our default password.
+	// PMM_ADMIN_PASSWORD sets it at start without the policy; older images
+	// ignore the variable and still get the reset.
+	cmd_args = append(cmd_args, "-e", "PMM_ADMIN_PASSWORD="+anydbver_common.ANYDBVER_DEFAULT_PASSWORD)
+
 	cmd_args = append(cmd_args, args["docker-image"]+":"+args["version"])
 
 	env := map[string]string{}
@@ -48,8 +54,15 @@ func CreatePMMContainer(logger *log.Logger, namespace string, name string, cmd s
 	runtools.RunFatal(logger, []string{
 		"docker", "exec", anydbver_common.MakeContainerHostName(logger, namespace, name), "bash", "-c",
 		// Retry until Grafana's database is up. A fixed 30s wait failed as soon
-		// as the container ran with a CPU limit and started slower.
-		"for i in $(seq 60); do sleep 5; grafana-cli --config /etc/grafana/grafana.ini --homepath /usr/share/grafana --configOverrides cfg:default.paths.data=/srv/grafana admin reset-admin-password " + anydbver_common.ANYDBVER_DEFAULT_PASSWORD + " && exit 0; done; exit 1",
+		// as the container ran with a CPU limit and started slower. Success is a
+		// real login, not grafana-cli's exit code: on PMM 3.11 it printed a
+		// password policy error, the deploy went on, and every pmm-client
+		// failed later with "Invalid username or password".
+		fmt.Sprintf("for i in $(seq 60); do sleep 5; "+
+			"curl -skf -o /dev/null -u 'admin:%[1]s' https://127.0.0.1:%[2]s/graph/api/user && exit 0; "+
+			"grafana-cli --config /etc/grafana/grafana.ini --homepath /usr/share/grafana --configOverrides cfg:default.paths.data=/srv/grafana admin reset-admin-password '%[1]s'; "+
+			"done; echo 'admin login still fails after 5 minutes' >&2; exit 1",
+			anydbver_common.ANYDBVER_DEFAULT_PASSWORD, pmmPort),
 	}, "Error changing password", ignoreMsg, true, env)
 
 	// nginx "worker_processes auto" starts one worker per host core and sees
