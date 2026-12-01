@@ -6328,6 +6328,7 @@ INSERT INTO k8s_operators_version VALUES('percona/percona-server-mysql-operator'
 INSERT INTO k8s_operators_version VALUES('percona/percona-xtradb-cluster-operator','1.20.0');
 INSERT INTO k8s_operators_version VALUES('CrunchyData/postgres-operator','6.0.3');
 INSERT INTO k8s_operators_version VALUES('percona/percona-postgresql-operator','3.1.0');
+INSERT INTO k8s_operators_version VALUES('percona/percona-postgresql-operator','3.1.1');
 INSERT INTO k8s_operators_version VALUES('percona/percona-server-mongodb-operator','1.23.1');
 INSERT INTO k8s_operators_version VALUES('cloudnative-pg/cloudnative-pg','1.30.1');
 INSERT INTO k8s_operators_version VALUES('cloudnative-pg/cloudnative-pg','1.29.3');
