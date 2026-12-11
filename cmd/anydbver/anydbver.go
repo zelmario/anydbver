@@ -1145,7 +1145,7 @@ func ParseDeploymentKeyword(logger *log.Logger, keyword string) DeploymentKeywor
 		deployCmd = alias
 	}
 
-	if deployCmd == "mongos-shard" || deployCmd == "mongos-cfg" || deployCmd == "haproxy-pg" || deployCmd == "haproxy-patroni" || deployCmd == "pgbouncer" {
+	if deployCmd == "mongos-shard" || deployCmd == "mongos-cfg" || deployCmd == "haproxy-pg" || deployCmd == "haproxy-patroni" || deployCmd == "haproxy-galera" || deployCmd == "pgbouncer" {
 		args["version"] = keyword
 		return DeploymentKeywordData{
 			Cmd:  deployCmd,

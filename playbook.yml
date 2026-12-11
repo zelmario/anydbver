@@ -108,6 +108,8 @@
     haproxy_pg: "{{ lookup('vars', 'extra_haproxy_pg', default=lookup('env','HAPROXY_PG',default='') ) }}"
     haproxy_galera: "{{ lookup('vars', 'extra_haproxy_galera', default=lookup('env','HAPROXY_GALERA',default='') ) }}"
     haproxy_patroni: "{{ lookup('vars', 'extra_haproxy_patroni', default=lookup('env','HAPROXY_PATRONI',default='') ) }}"
+    percona_haproxy_version: "{{ lookup('vars', 'extra_percona_haproxy_version', default=lookup('env','PERCONA_HAPROXY',default='') ) }}"
+    percona_haproxy_repo: "{{ lookup('vars', 'extra_percona_haproxy_repo', default=lookup('env','PERCONA_HAPROXY_REPO',default='') ) }}"
     pgbouncer: "{{ lookup('vars', 'extra_pgbouncer', default=lookup('env','PGBOUNCER',default='') ) }}"
     mariadb_version: "{{ lookup('vars', 'extra_mariadb_version', default=lookup('env','MARIADB',default='') ) }}"
     mariabackup: "{{ lookup('vars', 'extra_mariabackup', default=lookup('env','MARIABACKUP',default='') ) }}"
@@ -186,6 +188,7 @@
       sysbench_version != '' or
       percona_orchestrator_version != '' or
       percona_proxysql_version != '' or
+      percona_haproxy_version != '' or
       patroni_version != ''
       else ''
       }}
@@ -233,7 +236,8 @@
       'pgpool': pgpool_version, 'odyssey': odyssey_version, 'wal-g': walg_version,
       'pgbackrest': pgbackrest_version, 'barman': barman_version,
       'haproxy-pg': haproxy_pg, 'haproxy-galera': haproxy_galera,
-      'haproxy-patroni': haproxy_patroni, 'orchestrator': orchestrator_version,
+      'haproxy-patroni': haproxy_patroni, 'percona-haproxy': percona_haproxy_version,
+      'orchestrator': orchestrator_version,
       'percona-orchestrator': percona_orchestrator_version,
       'proxysql': proxysql_version, 'percona-proxysql': percona_proxysql_version,
       'mysql-router': mysql_router_version, 'ldap': ldap_server,

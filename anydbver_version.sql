@@ -4284,6 +4284,10 @@ INSERT INTO ansible_arguments VALUES('percona-search-mongodb','version','%','VER
 INSERT INTO ansible_arguments VALUES('ldap','password','%','','extra_db_password','secret',1,1);
 INSERT INTO ansible_arguments VALUES('haproxy-pg','version','%','NODE','extra_haproxy_pg','',1,1);
 INSERT INTO ansible_arguments VALUES('haproxy-patroni','version','%','NODE','extra_haproxy_patroni','',1,1);
+INSERT INTO ansible_arguments VALUES('haproxy-galera','version','%','NODE','extra_haproxy_galera','',1,1);
+INSERT INTO ansible_arguments VALUES('percona-haproxy','version','%','VERSION','extra_percona_haproxy_version','2.8',1,1);
+INSERT INTO ansible_arguments VALUES('percona-haproxy','repo','%','','extra_percona_haproxy_repo','',1,NULL);
+INSERT INTO ansible_arguments VALUES('percona-xtradb-cluster','clustercheck','%','','extra_db_features','clustercheck',1,NULL);
 INSERT INTO ansible_arguments VALUES('pgbouncer','version','%','NODE','extra_pgbouncer','',1,1);
 INSERT INTO ansible_arguments VALUES('pgbouncer','password','%','','extra_db_password','verysecretpassword1^',1,1);
 INSERT INTO ansible_arguments VALUES('postgresql','clustercheck','%','','extra_db_features','clustercheck',1,NULL);

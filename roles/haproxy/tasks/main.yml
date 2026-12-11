@@ -1,9 +1,42 @@
 ---
 # tasks file for haproxy
+#
+# percona-haproxy:<version>[,repo=<name>] on the node installs Percona's
+# HAProxy build instead of the OS package (1.8 on Rocky 8). It ships the same
+# haproxy.service and /etc/haproxy/haproxy.cfg, so the rest of the role is
+# shared. Without repo=, 3.x comes from pdpxc-97-lts, and 2.x from
+# pdpxc-84-lts for PXC or ppg-17 for PostgreSQL.
+
 - name: Install HAProxy
+  when: percona_haproxy_version == ''
   package:
     name: haproxy
     state: present
+
+- name: Percona HAProxy
+  when: percona_haproxy_version != ''
+  vars:
+    percona_haproxy_repo_name: >-
+      {{ percona_haproxy_repo if percona_haproxy_repo != ''
+      else 'pdpxc-97-lts' if percona_haproxy_version.startswith('3')
+      else 'pdpxc-84-lts' if haproxy_galera != ''
+      else 'ppg-17' }}
+    percona_haproxy_pkg: >-
+      {{ 'percona-haproxy' if percona_haproxy_version == 'latest'
+      else 'percona-haproxy-' + percona_haproxy_version + '*' if ansible_os_family == 'RedHat'
+      else 'percona-haproxy=*' + percona_haproxy_version + '*' }}
+  block:
+    - name: Enable the Percona HAProxy repository
+      shell:
+        cmd: >-
+          sed -i -e 's/SUPPORTED_ARCHS="i386 noarch x86_64 sources"/SUPPORTED_ARCHS="i386 noarch x86_64 aarch64 sources"/' /usr/bin/percona-release;
+          /usr/bin/percona-release enable {{ percona_haproxy_repo_name }} release
+          {{ '&& apt-get update' if ansible_os_family == 'Debian' else '' }}
+
+    - name: Install percona-haproxy
+      package:
+        name: "{{ percona_haproxy_pkg }}"
+        state: present
 
 - name: create haproxy config from template
   template:
@@ -15,3 +48,12 @@
     name: haproxy
     state: restarted
     enabled: True
+
+- name: Report the HAProxy version
+  command: haproxy -v
+  register: haproxy_version_out
+  changed_when: false
+
+- name: HAProxy version
+  debug:
+    msg: "{{ haproxy_version_out.stdout_lines[0] }}"

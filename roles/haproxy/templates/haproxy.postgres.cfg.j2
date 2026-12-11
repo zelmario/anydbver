@@ -18,21 +18,23 @@ frontend stats
     stats refresh 10s
     stats admin if LOCALHOST
 
-frontend pgReadWrite
+# Health check: pgsqlchk behind xinetd on port 9200 of every PostgreSQL node
+# (pg:...,clustercheck). It answers 200 on the primary and 206 on a replica.
+# listen, not frontend: HAProxy 2.x refuses server lines in a frontend.
+listen pgReadWrite
     bind *:5432
     default-server inter 3s fall 3
     option httpchk
     http-check expect status 200
 {% for host in upstream_servers %}
-     server pg{{ loop.index }} {{host}}:5432 check port 9200
+    server pg{{ loop.index }} {{host}}:5432 check port 9200
 {% endfor %}
 
-frontend pgReadOnly
+listen pgReadOnly
     bind *:5433
-    option pgsql-check user standbyuser
     default-server inter 3s fall 3
     option httpchk
     http-check expect status 206
 {% for host in upstream_servers %}
-     server pg{{ loop.index }} {{host}}:5432 check port 9200
+    server pg{{ loop.index }} {{host}}:5432 check port 9200
 {% endfor %}

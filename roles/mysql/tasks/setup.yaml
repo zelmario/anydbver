@@ -182,7 +182,7 @@
         name: xinetd
         state: present
     - name: Create xinetd service
-      when: percona_xtradb_cluster_version.startswith('8.0')
+      when: percona_xtradb_cluster_version.startswith('8.')
       copy:
         src: "{{playbook_dir}}/roles/haproxy/files/mysqlchk"
         dest: /etc/xinetd.d/mysqlchk

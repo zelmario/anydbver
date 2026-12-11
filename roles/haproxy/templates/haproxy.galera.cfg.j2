@@ -1,38 +1,34 @@
 global
-     log 127.0.0.1   local0
-     log 127.0.0.1   local1 notice
-     maxconn 4096
-     uid 99
-     gid 99
-     daemon
-     #debug
-     #quiet
+    maxconn 4096
 
 defaults
-     log     global
-     mode    http
-     option  tcplog
-     option  dontlognull
-     retries 3
-     redispatch
-     maxconn 2000
-     contimeout      5000
-     clitimeout      50000
-     srvtimeout      50000
+    log global
+    mode tcp
+    retries 3
+    option redispatch
+    maxconn 2000
+    timeout connect 5s
+    timeout client 30m
+    timeout server 30m
+    timeout check 5s
 
 frontend stats
-    bind *:8404
+    mode  http
+    bind  *:8404
     stats enable
     stats uri /stats
     stats refresh 10s
     stats admin if LOCALHOST
 
-frontend mysql-cluster
-     bind *:3306
-     mode tcp
-     balance roundrobin
-     option  httpchk
-
+# Health check: clustercheck behind xinetd on port 9200 of every PXC node
+# (pxc:...,clustercheck). It answers 200 only on a Synced node.
+listen mysql-cluster
+    bind *:3306
+    mode tcp
+    balance roundrobin
+    option httpchk
+    http-check expect status 200
+    default-server inter 3s fall 3 rise 2 on-marked-down shutdown-sessions
 {% for host in upstream_servers %}
-     server db{{ loop.index }} {{host}}:3306 check port 9200 inter 12000 rise 3 fall 3
+    server db{{ loop.index }} {{host}}:3306 check port 9200
 {% endfor %}

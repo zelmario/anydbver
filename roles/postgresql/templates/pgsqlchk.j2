@@ -16,15 +16,15 @@
 PGSQL_HOST="$(node_ip.sh)"
 PGSQL_PORT="5432"
 PGSQL_DATABASE="postgres"
-PGSQL_USERNAME="postgres"
-export PGPASSWORD="secret"
+PGSQL_USERNAME='{{ db_user if db_user != "" else "postgres" }}'
+export PGPASSWORD='{{ db_password }}'
 TMP_FILE="/tmp/pgsqlchk.out"
 ERR_FILE="/tmp/pgsqlchk.err"
  
  
 # We perform a simple query that should return a few results
  
-VALUE=`psql -U postgres -h $PGSQL_HOST -t -c "select pg_is_in_recovery()" 2> /dev/null`
+VALUE=`psql -U $PGSQL_USERNAME -h $PGSQL_HOST -t -c "select pg_is_in_recovery()" 2> /dev/null`
 # Check the output. If it is not empty then everything is fine and we return something. Else, we just do not return anything.
  
  
