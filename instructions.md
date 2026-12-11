@@ -185,6 +185,8 @@ anydbver deploy help percona-server  # usage + aliases for one keyword
 | `percona-proxysql`       | ProxySQL                                         |
 | `haproxy-pg`             | HAProxy tuned for PostgreSQL                     |
 | `haproxy-patroni`        | HAProxy tuned for Patroni clusters               |
+| `haproxy-galera`         | HAProxy for PXC, checks clustercheck on port 9200 (`pxc:...,clustercheck`) |
+| `percona-haproxy`        | Use Percona's HAProxy build on the HAProxy node: `percona-haproxy:2.8`, `percona-haproxy:3.4`, `repo=` to pick the repository |
 | `pgbouncer`              | PostgreSQL connection pooler                     |
 
 ### Backup
@@ -194,13 +196,13 @@ anydbver deploy help percona-server  # usage + aliases for one keyword
 | `pgbackrest`             | PostgreSQL backup tool                           |
 | `barman`                 | PostgreSQL backup manager                        |
 | `percona-backup-mongodb` (alias `pbm`) | MongoDB backup tool                |
-| `percona-xtrabackup`     | Hot backup tool for MySQL / Percona Server       |
+| `percona-xtrabackup` (alias `pxb`) | Hot backup tool for MySQL / Percona Server |
 
 ### Monitoring / Observability
 
 | Keyword              | Aliases | What it is                              |
 |----------------------|---------|-----------------------------------------|
-| `pmm-server`         | `pmm`   | Percona Monitoring and Management server |
+| `pmm-server`         | `pmm`   | Percona Monitoring and Management server (always a docker-image node, a floating tag like `pmm:3` is pulled) |
 | `pmm-client`         |         | Percona Monitoring and Management agent |
 | `k8s-pmm`            |         | PMM running inside Kubernetes           |
 | `coroot-server`      | `coroot` | Coroot observability server (eBPF + DB metrics) |
@@ -553,6 +555,18 @@ anydbver deploy haproxy-pg:node1,node2,node3 \
   node1 pg:clustercheck \
   node2 pg:master=node1,clustercheck \
   node3 pg:master=node1,clustercheck
+
+# The same with Percona's HAProxy 2.8 build instead of the OS package
+anydbver deploy haproxy-pg:node1,node2,node3 percona-haproxy:2.8 \
+  node1 pg:clustercheck \
+  node2 pg:master=node1,clustercheck \
+  node3 pg:master=node1,clustercheck
+
+# HAProxy 3.4 in front of a 3-node PXC 8.0 cluster
+anydbver deploy haproxy-galera:node1,node2,node3 percona-haproxy:3.4 \
+  node1 pxc:8.0,clustercheck \
+  node2 pxc:8.0,master=node1,galera,clustercheck \
+  node3 pxc:8.0,master=node1,galera,clustercheck
 
 # pgbouncer in front of a primary + 2 replicas
 anydbver deploy pgbouncer:node1,node2,node3 \

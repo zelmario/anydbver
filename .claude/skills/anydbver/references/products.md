@@ -37,6 +37,8 @@
 | `percona-proxysql`       | ProxySQL                                         |
 | `haproxy-pg`             | HAProxy tuned for PostgreSQL                     |
 | `haproxy-patroni`        | HAProxy tuned for Patroni clusters               |
+| `haproxy-galera`         | HAProxy for PXC, checks clustercheck on port 9200 (`pxc:...,clustercheck`) |
+| `percona-haproxy`        | Use Percona's HAProxy build on the HAProxy node: `percona-haproxy:2.8`, `percona-haproxy:3.4`, `repo=` to pick the repository |
 | `pgbouncer`              | PostgreSQL connection pooler                     |
 
 ## Backup
@@ -46,13 +48,13 @@
 | `pgbackrest`                             |        | PostgreSQL backup tool                    |
 | `barman`                                 |        | PostgreSQL backup manager                 |
 | `percona-backup-mongodb`                 | `pbm`  | MongoDB backup tool                       |
-| `percona-xtrabackup`                     |        | Hot backup tool for MySQL / Percona Server |
+| `percona-xtrabackup`                     | `pxb`  | Hot backup tool for MySQL / Percona Server |
 
 ## Monitoring / Observability
 
 | Keyword              | Aliases | What it is                              |
 |----------------------|---------|-----------------------------------------|
-| `pmm-server`         | `pmm`   | Percona Monitoring and Management server |
+| `pmm-server`         | `pmm`   | Percona Monitoring and Management server (always a docker-image node, a floating tag like `pmm:3` is pulled) |
 | `pmm-client`         |         | Percona Monitoring and Management agent |
 | `coroot-server`      | `coroot` | Coroot observability server (open-source PMM alternative) |
 | `coroot-client`      | `coroot-agent` | Registers a database with a Coroot server; installs nothing on the node |
