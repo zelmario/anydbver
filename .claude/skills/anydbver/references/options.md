@@ -178,6 +178,7 @@ Reference from clients with `s3=nodeN[/<bucket>]`.
 **Gotchas.**
 - K3D RAM appetite: `cert-manager + operator + 3-replica CR ≈ 6–8 GB`. Underprovisioned hosts will see Pending pods and operator CrashLoopBackOff.
 - Operator `db-version=` only takes effect on first deploy; cross-major changes require destroy+redeploy.
+- k8s-pg `db-version=15` uses the postgres, pgBackRest and pgBouncer images the operator release pinned for that major (`e2e-tests/release_versions`), not the newest postgres image. pgBackRest must be the same version on the postgres pods and the repo host, or archiving and backups fail. An exact tag, `db-version=15.15-2` (operator 2.8.0+), sets that postgres image and keeps the operator's pgBackRest.
 
 **CloudNativePG (`k8s-cnpg`, alias `cnpg`) differences.**
 - The operator always runs in `cnpg-system` and watches every namespace, so `namespace=` places the *Cluster*, not the operator. Several `k8s-cnpg` keywords share one operator.

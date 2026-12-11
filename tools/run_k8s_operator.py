@@ -492,6 +492,31 @@ def newest_hub_tag(repo, major):
     return sorted(matching, key=lambda t: [int(x) for x in re.findall(r"\d+", t)])[-1]
 
 
+def cr_image(path):
+    return run_get_line([yq_path, path, "./deploy/cr.yaml"], "read cr.yaml", print_cmd=False).strip()
+
+
+def operator_release_images(major):
+    """The images the operator release tested for a PG major, from its
+    e2e-tests/release_versions file, or {} when the checkout has none.
+
+    Each operator release pins one postgres image per major together with the
+    pgBackRest and pgBouncer images it was tested with. pgBackRest refuses to
+    talk to a different version on the repo host, so picking the newest postgres
+    image instead (15.20-3, pgBackRest 2.60.1) next to operator 2.8.2's
+    percona-pgbackrest:2.57.0-1 left the cluster without archiving or backups.
+    """
+    path = Path("./e2e-tests/release_versions")
+    if not path.exists():
+        return {}
+    values = {}
+    for line in path.read_text().splitlines():
+        m = re.match(r"\s*IMAGE_(POSTGRESQL|BACKREST|PGBOUNCER){}=(\S+)\s*$".format(major), line)
+        if m:
+            values[m.group(1)] = "docker.io/" + m.group(2) if m.group(2).count("/") == 1 else m.group(2)
+    return values
+
+
 def set_pg_major_in_images(db_ver):
     """Point cr.yaml at images for the requested PG major.
 
@@ -508,6 +533,41 @@ def set_pg_major_in_images(db_ver):
     with open("./deploy/cr.yaml") as f:
         cr = f.read()
 
+    major = str(db_ver).split(".")[0]
+
+    # An exact tag, db-version=15.15-2: use that postgres image as is, keep the
+    # operator's pgBackRest and pgBouncer.
+    if "." in str(db_ver):
+        if "percona-distribution-postgresql" not in cr:
+            logger.error(
+                "db-version={} is an exact image tag, which only works with operators "
+                "that use percona/percona-distribution-postgresql (2.8.0+). Use the "
+                "major, db-version={}.".format(db_ver, major))
+            return None
+        repo = "percona/percona-distribution-postgresql"
+        if docker_hub_tag_exists(repo, db_ver) is False:
+            logger.error("{}:{} is not published, leaving the images the operator "
+                         "shipped with.".format(repo, db_ver))
+            return None
+        set_yaml('.spec.image="docker.io/{}:{}"'.format(repo, db_ver), "set PG image")
+        logger.info("Using {}:{} for PG {}, pgBackRest image stays {}".format(
+            repo, db_ver, major, cr_image(".spec.backups.pgbackrest.image")))
+        return major
+
+    # A major: the images this operator release was tested with.
+    pinned = operator_release_images(major)
+    if "POSTGRESQL" in pinned and "pgv2.percona.com" in cr:
+        set_yaml('.spec.image="{}"'.format(pinned["POSTGRESQL"]), "set PG image")
+        if "BACKREST" in pinned:
+            set_yaml('.spec.backups.pgbackrest.image="{}"'.format(pinned["BACKREST"]),
+                     "set pgBackRest image")
+        if "PGBOUNCER" in pinned:
+            set_yaml('.spec.proxy.pgBouncer.image="{}"'.format(pinned["PGBOUNCER"]),
+                     "set pgBouncer image")
+        logger.info("Using the operator's tested images for PG {}: {}, {}".format(
+            major, pinned["POSTGRESQL"], pinned.get("BACKREST", "operator pgBackRest")))
+        return major
+
     if "percona-distribution-postgresql" in cr:
         tag = newest_distribution_pg_tag(db_ver)
         if tag is None:
@@ -515,12 +575,12 @@ def set_pg_major_in_images(db_ver):
                 "No percona-distribution-postgresql image published for PG {}; "
                 "leaving the images the operator shipped with. Remove db-version= "
                 "to deploy the operator's own major.".format(db_ver))
-            return False
+            return None
         run_fatal(["sed", "-i", "-re",
                    r"s|(percona-distribution-postgresql):[^\s]+|\1:{}|".format(tag),
                    "./deploy/cr.yaml"], "change PG major version in images")
         logger.info("Using percona-distribution-postgresql:{} for PG {}".format(tag, db_ver))
-        return True
+        return str(db_ver)
 
     # Not every 2.x release was built for every major (2.4.1 and 2.5.0 stop at
     # ppg16), and the default db-version=17 used to send those deploys straight
@@ -536,12 +596,12 @@ def set_pg_major_in_images(db_ver):
             logger.warning(
                 "{} is not published, so this operator version has no PG {} images; "
                 "leaving the images the operator shipped with.".format(target, db_ver))
-            return False
+            return None
 
     run_fatal(["sed", "-i", "-re",
                r"s/{}/ppg{}-\1/".format(ppg_re, db_ver),
               "./deploy/cr.yaml"], "change PG major version in images")
-    return True
+    return str(db_ver)
 
 
 def run_pg_operator(ns, op, db_ver, cluster_name, op_ver, standby, backup_type, bucket, gcs_key, db_replicas, tls):
@@ -559,9 +619,10 @@ def run_pg_operator(ns, op, db_ver, cluster_name, op_ver, standby, backup_type, 
         # Only move spec.postgresVersion if the images could be moved with it.
         # The operator validates one against the other and the instance pods
         # crashloop when they disagree.
-        if set_pg_major_in_images(db_ver):
+        pg_major = set_pg_major_in_images(db_ver)
+        if pg_major:
             set_yaml('.spec.postgresVersion={dbver}'.format(
-                dbver=db_ver), "change PG major version")
+                dbver=int(pg_major)), "change PG major version")
     if tls and op_ver.startswith("1"):
         set_yaml('.spec.tlsOnly=true \
         | .+opspec.sslCA="{name}-ssl-ca" \

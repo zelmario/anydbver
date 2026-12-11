@@ -972,6 +972,12 @@ anydbver deploy k3d:v1.25.16-k3s4 \
 # PG operator pinned to DB major version 16
 anydbver deploy k8s-pg:2.7.0,db-version=16
 
+# A major takes the postgres, pgBackRest and pgBouncer images the operator
+# release was tested with (e2e-tests/release_versions), so backups work.
+# An exact tag (2.8.0+) uses that postgres image and keeps the operator's pgBackRest.
+anydbver deploy k3d k8s-pg:2.8.2,db-version=15
+anydbver deploy k3d k8s-pg:2.8.2,db-version=15.15-2
+
 # CloudNativePG operator 1.30 (3 instance cluster, PG 18)
 anydbver deploy k3d k8s-cnpg:1.30.0
 
