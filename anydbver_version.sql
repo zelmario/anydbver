@@ -4155,6 +4155,7 @@ INSERT INTO percona_backup_mongodb_version VALUES('2.9.0-1','el9','aarch64','htt
 INSERT INTO percona_backup_mongodb_version VALUES('2.9.1-1','el9','aarch64','https://repo.percona.com/pbm/yum/release/9/RPMS/aarch64/percona-backup-mongodb-2.9.1-1.el9.aarch64.rpm');
 INSERT INTO percona_backup_mongodb_version VALUES('2.10.0-1','el9','aarch64','https://repo.percona.com/pbm/yum/release/9/RPMS/aarch64/percona-backup-mongodb-2.10.0-1.el9.aarch64.rpm');
 CREATE TABLE ansible_arguments(cmd TEXT, subcmd TEXT, version_filter TEXT, arg_type TEXT CHECK(arg_type IN('VERSION', 'NODE', 'URL','CONST', '')), arg TEXT, arg_default TEXT, orderno int, always_add int);
+INSERT INTO ansible_arguments VALUES('percona-xtrabackup','version','%','VERSION','extra_percona_xtrabackup_version','8.4',1,1);
 INSERT INTO ansible_arguments VALUES('percona-server','version','%','VERSION','extra_percona_server_version','9.7',1,1);
 INSERT INTO ansible_arguments VALUES('percona-server','user','%','','extra_db_user','root',1,1);
 INSERT INTO ansible_arguments VALUES('percona-server','password','%','','extra_db_password','verysecretpassword1^',1,1);
@@ -4511,6 +4512,7 @@ INSERT INTO keyword_aliases VALUES('postgresql','postgres');
 INSERT INTO keyword_aliases VALUES('postgresql','pg');
 INSERT INTO keyword_aliases VALUES('percona-postgresql','percona-postgres');
 INSERT INTO keyword_aliases VALUES('percona-postgresql','ppg');
+INSERT INTO keyword_aliases VALUES('percona-xtrabackup','pxb');
 INSERT INTO keyword_aliases VALUES('percona-postgresql-operator','k8s-pg');
 INSERT INTO keyword_aliases VALUES('percona-xtradb-cluster-operator','k8s-pxc');
 INSERT INTO keyword_aliases VALUES('percona-server-mongodb-operator','k8s-mongo');

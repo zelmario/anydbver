@@ -174,6 +174,19 @@
     cmd: /bin/bash /vagrant/tools/setup_garbd.sh "{{ master_ip }}" root "{{ db_password }}" "{{'cluster1' if cluster_name == '' else cluster_name}}"
     creates: /root/garbd.configured
 
+- name: enable the Percona XtraBackup repo
+  when: >
+    percona_xtrabackup_version != "" and "packages" in xtrabackup_package_info and
+    (ansible_distribution == 'CentOS' or ansible_distribution == 'Rocky' or ansible_distribution == 'Red Hat Enterprise Linux' or ansible_distribution == 'OracleLinux')
+  shell:
+    cmd: >-
+      sed -i -e 's/SUPPORTED_ARCHS="i386 noarch x86_64 sources"/SUPPORTED_ARCHS="i386 noarch x86_64 aarch64 sources"/' /usr/bin/percona-release;
+      /usr/bin/percona-release enable
+      {{ 'pxb-24' if percona_xtrabackup_version.startswith('2.4')
+      else 'pxb-80' if percona_xtrabackup_version.startswith('8.0')
+      else 'pxb-84-lts' if percona_xtrabackup_version.startswith('8.4')
+      else 'pxb-8x-innovation' }} release
+
 - name: install Percona XtraBackup
   when: percona_xtrabackup_version != "" and "packages" in xtrabackup_package_info
   package:
