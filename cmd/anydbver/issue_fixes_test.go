@@ -59,3 +59,30 @@ func TestResolveReleasePrefixes(t *testing.T) {
 		t.Errorf("percona-orchestrator:3 resolved to %q", out[6])
 	}
 }
+
+func TestPinKeywordVersion(t *testing.T) {
+	cases := map[string]string{
+		"pg":                           "pg:18",
+		"pg:":                          "pg:18",
+		"pg:clustercheck":              "pg:18,clustercheck",
+		"pg:latest":                    "pg:18",
+		"pg:latest,clustercheck":       "pg:18,clustercheck",
+		"pg:master=node1,clustercheck": "pg:18,master=node1,clustercheck",
+	}
+	for in, want := range cases {
+		if got := pinKeywordVersion(in, "18"); got != want {
+			t.Errorf("pinKeywordVersion(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestResolveUnpinnedForOS(t *testing.T) {
+	db := repoVersionDB
+	logger := log.New(io.Discard, "", 0)
+	in := []string{"node0", "pg:clustercheck", "node1", "os:el9", "pg", "node2", "ppg", "node3", "pg:17"}
+	got := resolveUnpinnedForOS(logger, db, in)
+	want := []string{"node0", "pg:18,clustercheck", "node1", "os:el9", "pg", "node2", "ppg", "node3", "pg:17"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}

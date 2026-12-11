@@ -3157,6 +3157,7 @@ func main() {
 			validateDeployOptions(logger, args)
 			validateDeployVersions(logger, args)
 			args = resolveReleasePrefixes(logger, anydbver_common.GetDatabasePath(logger), args)
+			args = resolveUnpinnedForOS(logger, anydbver_common.GetDatabasePath(logger), args)
 
 			if !keep {
 				deleteNamespace(logger, provider, namespace)

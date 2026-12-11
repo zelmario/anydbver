@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -728,4 +729,135 @@ func resolveReleasePrefixes(logger *log.Logger, dbFile string, args []string) []
 		logger.Printf("%s %s resolves to %s", keyword.Cmd, version, best)
 	}
 	return out
+}
+
+// resolveUnpinnedForOS pins the version of a keyword deployed without one when
+// its default series has no packages for the node OS. PostgreSQL 19 is a GA
+// series, but PGDG ships no el8 build, so a plain "pg" on the default el8 node
+// failed inside the role. It now gets the newest lts or ga series that the node
+// OS has. A default that the OS has is left alone.
+func resolveUnpinnedForOS(logger *log.Logger, dbFile string, args []string) []string {
+	sources, err := loadVersionSources(dbFile)
+	if err != nil {
+		return args
+	}
+	byCmd := map[string]versionSource{}
+	for _, source := range sources {
+		byCmd[source.Keyword] = source
+		if canonical, err := ResolveAlias("keyword_aliases", dbFile, source.Keyword); err == nil {
+			byCmd[canonical] = source
+		}
+	}
+	nodeOS := map[string]string{}
+	node := "node0"
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "node") {
+			node = arg
+		} else if strings.HasPrefix(arg, "os:") {
+			nodeOS[node] = strings.TrimPrefix(arg, "os:")
+		}
+	}
+	out := make([]string, len(args))
+	copy(out, args)
+	node = "node0"
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "node") {
+			node = arg
+			continue
+		}
+		keyword := ParseDeploymentKeyword(logger, arg)
+		version, pinned := keyword.Args["version"]
+		if pinned && version != "latest" {
+			continue
+		}
+		if _, isDockerImage := keyword.Args["docker-image"]; isDockerImage {
+			continue
+		}
+		source, ok := byCmd[keyword.Cmd]
+		osName := canonicalDeployOS(nodeOS[node])
+		if !ok || osName == "" || source.SourceTable == "general_version" || source.SourceTable == "k8s_operators_version" {
+			continue
+		}
+		series, statuses := seriesByStatus(dbFile, keyword.Cmd)
+		def := newestSeries(series["lts"])
+		if def == "" {
+			def = newestSeries(series["ga"])
+		}
+		if def == "" || availableOn(dbFile, source, def, osName) {
+			continue
+		}
+		best, bestStatus := "", ""
+		for _, status := range []string{"lts", "ga"} {
+			for _, s := range series[status] {
+				if availableOn(dbFile, source, s, osName) && (best == "" || versionLess(best, s)) {
+					best, bestStatus = s, statuses[status]
+				}
+			}
+			if best != "" {
+				break
+			}
+		}
+		if best == "" {
+			continue
+		}
+		out[i] = pinKeywordVersion(arg, best)
+		logger.Printf("%s: no version given, deploying %s (newest %s series on %s, %s has no %s build)", keyword.Cmd, best, bestStatus, osName, def, osName)
+	}
+	return out
+}
+
+// newestSeries is the highest series in list, the same pick defaultSeries makes.
+func newestSeries(list []string) string {
+	best := ""
+	for _, s := range list {
+		if best == "" || versionLess(best, s) {
+			best = s
+		}
+	}
+	return best
+}
+
+func availableOn(dbFile string, source versionSource, series string, osName string) bool {
+	oses := osesForVersion(dbFile, source, series+".", packageArch())
+	if len(oses) == 0 {
+		oses = osesForVersion(dbFile, source, series, packageArch())
+	}
+	return slices.Contains(oses, osName) || slices.Contains(oses, "*")
+}
+
+// seriesByStatus returns the lts and ga series of a keyword from version_series.
+func seriesByStatus(dbFile string, cmd string) (map[string][]string, map[string]string) {
+	out := map[string][]string{}
+	db, err := sql.Open("sqlite", dbFile)
+	if err != nil {
+		return out, nil
+	}
+	defer db.Close()
+	rows, err := db.Query(`select series, status from version_series where keyword = ? and status in ('lts', 'ga')`, cmd)
+	if err != nil {
+		return out, nil
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var s, status string
+		if rows.Scan(&s, &status) == nil {
+			out[status] = append(out[status], s)
+		}
+	}
+	return out, map[string]string{"lts": "LTS", "ga": "GA"}
+}
+
+// pinKeywordVersion puts version first in a keyword: "pg" -> "pg:18",
+// "pg:clustercheck" -> "pg:18,clustercheck", "pg:latest,x" -> "pg:18,x".
+func pinKeywordVersion(arg string, version string) string {
+	parts := strings.SplitN(arg, ":", 2)
+	if len(parts) == 1 || parts[1] == "" {
+		return parts[0] + ":" + version
+	}
+	rest := strings.SplitN(parts[1], ",", 2)
+	if rest[0] == "latest" {
+		rest[0] = version
+		return parts[0] + ":" + strings.Join(rest, ",")
+	}
+	return parts[0] + ":" + version + "," + parts[1]
 }
