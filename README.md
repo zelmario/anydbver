@@ -83,6 +83,7 @@ mongos-shard                     Allows to specify replica sets and config serve
 mysql                            Installs Oracle MySQL Community version
 patroni                          Installs patroni
 percona-backup-mongodb           Installs Percona Backup for MongoDB
+percona-xtrabackup               Installs Percona XtraBackup (alias pxb)
 percona-orchestrator             Installs MySQL Orchestrator, using Percona's packages
 percona-postgresql               Installs Percona Postgresql distribution
 percona-proxysql                 Installs ProxySQL from Percona's packages
@@ -92,6 +93,8 @@ percona-search-mongodb           Installs mongot (Percona Search for MongoDB, al
 percona-xtradb-cluster           Installs Percona XtraDB Cluster (Percona Server patched to support Galera replication)
 barman                           Installs Barman, Postgresql backup and recovery manager
 haproxy-patroni                  Installs haproxy and configures it in front of a Patroni cluster
+haproxy-galera                   Installs haproxy and configures it in front of a PXC cluster (clustercheck on port 9200)
+percona-haproxy                  Uses Percona's haproxy build (2.8, 3.4) on the haproxy-pg, haproxy-patroni or haproxy-galera node
 kerberos                         Installs a Samba based Kerberos KDC for GSSAPI authentication
 minio                            Installs MinIO S3 server on a node
 mydb                             Installs MyDB, a MySQL-family variant (same options as mysql)
