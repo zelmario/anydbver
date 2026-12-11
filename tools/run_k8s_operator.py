@@ -17,6 +17,8 @@ import urllib.error
 import json
 import math
 import secrets
+import fcntl
+import atexit
 
 COMMAND_TIMEOUT = 600
 
@@ -219,6 +221,32 @@ def prepare_operator_repository(data_path, operator_name, operator_version):
                   "Can't reset operator repository")
         run_fatal(["git", "checkout", branch_name(operator_version)],
                   "Can't checkout operator repository")
+
+
+def prepare_operator_checkout(data_path, operator_name, operator_version, namespace):
+    """Prepare the shared operator clone under a lock and return a private copy.
+
+    Every deploy of a user shares <data_path>/<operator_name>. Two parallel
+    deploys collided on git's own lock, and could also check out different
+    versions over each other or reset the cr.yaml the other one was editing
+    (issue #21). The clone is updated under an exclusive lock, then copied
+    without .git to a directory only this deploy uses, removed at exit.
+    Returns the data path to use from then on.
+    """
+    data_path = Path(data_path)
+    os.makedirs(data_path, exist_ok=True)
+    lock_path = data_path / ".{}.lock".format(operator_name)
+    with open(lock_path, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        prepare_operator_repository(data_path, operator_name, operator_version)
+        work = data_path / "work" / "{}-{}".format(namespace, os.getpid())
+        if work.exists():
+            shutil.rmtree(work)
+        shutil.copytree(data_path / operator_name, work / operator_name,
+                        symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    atexit.register(shutil.rmtree, str(work), True)
+    os.chdir(work / operator_name)
+    return work
 
 
 def cnpg_bundle_path(operator_version):
@@ -575,6 +603,40 @@ def run_pg_operator(ns, op, db_ver, cluster_name, op_ver, standby, backup_type, 
               "./deploy/cr.yaml"], "Can't deploy cluster")
     if not k8s_wait_for_ready(ns, cluster_labels(op, op_ver, cluster_name)):
         raise Exception("cluster is not starting")
+    if pg_op_ver_at_least(op_ver, "2.0.0"):
+        wait_for_cr_ready(ns, op, cluster_name)
+
+
+# Custom resource kind of each Percona operator, for the status.state wait.
+PERCONA_CR_KINDS = {
+    "percona-xtradb-cluster-operator": "perconaxtradbcluster",
+    "percona-server-mysql-operator": "perconaservermysql",
+    "percona-server-mongodb-operator": "perconaservermongodb",
+    "percona-postgresql-operator": "perconapgcluster",
+}
+
+
+def wait_for_cr_ready(ns, op, cluster_name, timeout=2*COMMAND_TIMEOUT):
+    # The pod label wait returns once the pods that exist are ready, often
+    # with 1 of 3 members up and the CR still "initializing" (issue #20).
+    kind = PERCONA_CR_KINDS.get(op)
+    if kind is None:
+        return
+    logger.info("Waiting for {}/{} status.state=ready".format(kind, cluster_name))
+    if wait_for_success(
+            ["kubectl", "wait", "--timeout=5s", "--for=jsonpath={.status.state}=ready",
+             "-n", ns, "{}/{}".format(kind, cluster_name)],
+            "{} {} is not ready".format(kind, cluster_name),
+            r"timed out waiting for the condition|no matching resources found|not found",
+            # wait_for_success makes timeout/2 attempts, each about 5s here.
+            timeout=timeout * 2 // 5):
+        return
+    state = run_get_line(["kubectl", "get", "-n", ns, "{}/{}".format(kind, cluster_name),
+                          "-o", "jsonpath={.status.state}"],
+                         "Can't read the cluster state", r".*", print_cmd=False)
+    logger.warning("WARNING: {}/{} is still '{}' after {}s. The deploy goes on, but the cluster "
+                   "is not fully formed yet: check 'kubectl get {} -n {}'.".format(
+                       kind, cluster_name, state.strip(), timeout, kind, ns))
 
 
 def pg_op_ver_at_least(op_ver, ver):
@@ -660,6 +722,7 @@ def run_percona_operator(ns, op, op_ver, cluster_name, bundle="./deploy/bundle.y
               "./deploy/cr.yaml"], "Can't deploy cluster")
     if not k8s_wait_for_ready(ns, cluster_labels(op, op_ver, cluster_name)):
         raise Exception("cluster is not starting")
+    wait_for_cr_ready(ns, op, cluster_name)
 
 
 def run_cnpg_operator(ns, op_ver, cluster_name, instances):
@@ -729,12 +792,31 @@ def run_cert_manager(ver):
         raise Exception("Cert-manager is not starting webhook")
     if not k8s_wait_for_ready("cert-manager", "app.kubernetes.io/name=cainjector"):
         raise Exception("Cert-manager is not starting cainjector")
-    msg = run_get_line(
-        [
-            "kubectl", "run", "-i", "--rm", "--restart=Never", "cert-manager-webook-test", "--image=curlimages/curl", "--",
-            "curl", "-ks", "https://cert-manager-webhook.cert-manager.svc:443/mutate"],
-        "call cert-manager webhook", r"Bad Request|resource list for metrics.k8s.io")
-    logger.info("cert-manager webhook returns: {}".format(msg))
+    wait_for_cert_manager_webhook()
+
+
+def wait_for_cert_manager_webhook(attempts=12, delay=10):
+    # A ready webhook pod doesn't mean its service answers yet: a single call
+    # right after the pods were ready failed the whole deploy (issue #23).
+    for attempt in range(1, attempts + 1):
+        # A failed "kubectl run --rm" can leave the pod behind, and the next
+        # attempt would fail on AlreadyExists.
+        run_fatal(["kubectl", "delete", "pod", "cert-manager-webook-test", "--ignore-not-found", "--wait=true"],
+                  "Can't remove the old webhook test pod", print_cmd=False)
+        try:
+            msg = run_get_line(
+                [
+                    "kubectl", "run", "-i", "--rm", "--restart=Never", "cert-manager-webook-test", "--image=curlimages/curl", "--",
+                    "curl", "-ks", "https://cert-manager-webhook.cert-manager.svc:443/mutate"],
+                "call cert-manager webhook", r"Bad Request|resource list for metrics.k8s.io")
+            logger.info("cert-manager webhook returns: {}".format(msg))
+            return
+        except Exception as e:
+            if attempt == attempts:
+                raise
+            logger.info("cert-manager webhook is not answering yet (attempt {}/{}), retrying in {}s".format(
+                attempt, attempts, delay))
+            time.sleep(delay)
 
 
 def run_kube_fledged_helm(helm_path):
@@ -1853,10 +1935,10 @@ def setup_operator(args):
     if args.operator_name == "":
         return
 
+    args.data_path = prepare_operator_checkout(
+        data_path.resolve(), args.operator_name, args.operator_version, args.namespace)
     cr_yaml_path = str(
         (Path(args.data_path) / args.operator_name / "deploy" / "cr.yaml").resolve())
-    prepare_operator_repository(
-        data_path.resolve(), args.operator_name, args.operator_version)
     if args.operator_name == CNPG_OPERATOR:
         stage_cnpg_cr()
     if args.operator_name == CRUNCHY_OPERATOR:
@@ -1917,6 +1999,17 @@ def setup_operator(args):
 
         set_yaml('.spec.pxc.imagePullPolicy="IfNotPresent"|.spec.haproxy.imagePullPolicy="IfNotPresent"',
                  "image pull policy: IfNotPresent")
+
+        # From 1.14 the operator caps an unset init container at 50M. On a
+        # cgroup v1 host the page cache of its binary copy counts against that
+        # limit and the init container is OOMKilled at random (issue #18).
+        # These are the values of the commented example in the operator's cr.yaml.
+        if pg_op_ver_at_least(args.operator_version, "1.14.0"):
+            set_yaml('.spec.initContainer.resources.requests.memory="100M"'
+                     '|.spec.initContainer.resources.requests.cpu="100m"'
+                     '|.spec.initContainer.resources.limits.memory="200M"'
+                     '|.spec.initContainer.resources.limits.cpu="200m"',
+                     "init container resources")
 
     if args.operator_name == "percona-server-mysql-operator" and args.helm != True:
         # The example CR is "cluster1" up to 0.11 and "ps-cluster1" from 0.12,
