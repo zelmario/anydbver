@@ -2115,7 +2115,25 @@ func validateDeployVersions(logger *log.Logger, args []string) {
 		}
 	}
 
+	// The OS of each node, el8 unless the node has an os: keyword. Database
+	// tables are filtered by it in the roles, so a version that exists only for
+	// other OSes fails there just like a missing one (issue #19).
+	nodeOS := map[string]string{}
+	node := "node0"
 	for _, arg := range args {
+		if strings.HasPrefix(arg, "node") {
+			node = arg
+		} else if strings.HasPrefix(arg, "os:") {
+			nodeOS[node] = strings.TrimPrefix(arg, "os:")
+		}
+	}
+
+	node = "node0"
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "node") {
+			node = arg
+			continue
+		}
 		keyword := ParseDeploymentKeyword(logger, arg)
 		version := keyword.Args["version"]
 		if version == "" || version == "latest" {
@@ -2131,6 +2149,22 @@ func validateDeployVersions(logger *log.Logger, args []string) {
 			continue
 		}
 		exists, forArch, err := versionAvailability(dbFile, source, version)
+		if err == nil && exists && forArch {
+			// Only the per-product tables are filtered by OS in the roles.
+			// general_version and the operator table are not.
+			osName := canonicalDeployOS(nodeOS[node])
+			if source.SourceTable == "general_version" || source.SourceTable == "k8s_operators_version" || osName == "" {
+				continue
+			}
+			oses := osesForVersion(dbFile, source, version, packageArch())
+			if len(oses) == 0 || slices.Contains(oses, osName) || slices.Contains(oses, "*") {
+				continue
+			}
+			logger.Printf("Error: %s %s is not available for %s/%s (from %q on %s).", source.DisplayName, version, osName, packageArch(), arg, node)
+			logger.Printf("  Available on: %s. Add os:<name> to the node, e.g. '%s os:%s %s'.", strings.Join(oses, ", "), node, suggestDeployOS(oses), arg)
+			logger.Printf("  Run 'anydbver versions %s --os %s' for the versions %s has.", source.Keyword, osName, osName)
+			os.Exit(runtools.ANYDBVER_UNKNOWN_VERSION)
+		}
 		if err != nil || (exists && forArch) {
 			continue
 		}
@@ -3122,6 +3156,7 @@ func main() {
 			validateDeployKeywords(logger, args)
 			validateDeployOptions(logger, args)
 			validateDeployVersions(logger, args)
+			args = resolveReleasePrefixes(logger, anydbver_common.GetDatabasePath(logger), args)
 
 			if !keep {
 				deleteNamespace(logger, provider, namespace)

@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -221,7 +222,7 @@ func distinctVersions(rows []versionRow, s versionSource, osFilter, archFilter s
 		seen[v] = true
 		out = append(out, v)
 	}
-	sort.Slice(out, func(i, j int) bool { return versionLess(out[j], out[i]) }) // newest first
+	sort.Slice(out, func(i, j int) bool { return releaseLess(out[j], out[i]) }) // newest first
 	return out
 }
 
@@ -559,4 +560,172 @@ func knownVersionsForArch(dbFile string, s versionSource, arch string, limit int
 		all = all[:limit]
 	}
 	return all
+}
+
+// canonicalDeployOS maps an os: keyword value to the os column of the version
+// tables. It returns "" for an OS the tables don't track (SLES), which skips
+// the per-OS check.
+func canonicalDeployOS(osName string) string {
+	switch strings.ToLower(osName) {
+	case "", "el8":
+		return "el8"
+	case "el7", "el9", "el10", "focal", "jammy", "noble", "bookworm":
+		return strings.ToLower(osName)
+	case "20.04", "ubuntu-20.04", "ubuntu20.04":
+		return "focal"
+	case "22.04", "ubuntu-22.04", "ubuntu22.04":
+		return "jammy"
+	case "24.04", "ubuntu-24.04", "ubuntu24.04":
+		return "noble"
+	case "debian-12":
+		return "bookworm"
+	}
+	return ""
+}
+
+// osesForVersion lists the OSes that have a build of version for arch, so a
+// deploy can say where the version is available instead of failing inside a
+// role. Rows with an empty os or arch count for every OS or arch.
+func osesForVersion(dbFile string, s versionSource, version string, arch string) []string {
+	rows, err := queryVersionRows(dbFile, s)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, r := range rows {
+		if !strings.HasPrefix(r.version, version) {
+			continue
+		}
+		if r.arch != "" && arch != "" && r.arch != arch {
+			continue
+		}
+		if r.os == "" {
+			seen["*"] = true
+			continue
+		}
+		seen[r.os] = true
+	}
+	return sortedKeys(seen)
+}
+
+// suggestDeployOS picks the OS to suggest from the ones that have a version,
+// closest to the el8 default first.
+func suggestDeployOS(oses []string) string {
+	for _, preferred := range []string{"el9", "el10", "el8", "noble", "jammy", "bookworm", "focal", "el7"} {
+		for _, o := range oses {
+			if o == preferred {
+				return o
+			}
+		}
+	}
+	return oses[0]
+}
+
+// releaseLess orders full releases: by version, then by the build suffix, so
+// 3.2.6-10 < 3.2.6-22 and 2.7.3-1.1 < 2.7.3-1.2. versionLess alone treats
+// builds of one version as equal, which left them in table order (#16).
+func releaseLess(a, b string) bool {
+	if versionLess(a, b) {
+		return true
+	}
+	if versionLess(b, a) {
+		return false
+	}
+	build := func(s string) []int {
+		i := strings.IndexAny(s, "-+")
+		if i < 0 {
+			return nil
+		}
+		var nums []int
+		for _, p := range strings.FieldsFunc(s[i+1:], func(r rune) bool { return r == '.' || r == '-' }) {
+			n, _ := strconv.Atoi(p)
+			nums = append(nums, n)
+		}
+		return nums
+	}
+	ab, bb := build(a), build(b)
+	for i := 0; i < len(ab) || i < len(bb); i++ {
+		var x, y int
+		if i < len(ab) {
+			x = ab[i]
+		}
+		if i < len(bb) {
+			y = bb[i]
+		}
+		if x != y {
+			return x < y
+		}
+	}
+	return false
+}
+
+// releaseOnlyPrograms are keywords whose role builds the package name from the
+// version as written, so a major ("percona-proxysql:2") became the package
+// "proxysql2-2.el8" (#16). Database keywords resolve a prefix in the role with
+// a LIKE lookup, these don't.
+var releaseOnlyPrograms = map[string]string{
+	"percona-proxysql":     "percona-proxysql",
+	"percona-orchestrator": "percona-orchestrator",
+}
+
+// resolveReleasePrefixes rewrites "percona-proxysql:2" to the newest 2.x
+// release for the node's OS and arch. A full release is kept as written.
+func resolveReleasePrefixes(logger *log.Logger, dbFile string, args []string) []string {
+	nodeOS := map[string]string{}
+	node := "node0"
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "node") {
+			node = arg
+		} else if strings.HasPrefix(arg, "os:") {
+			nodeOS[node] = strings.TrimPrefix(arg, "os:")
+		}
+	}
+	out := make([]string, len(args))
+	copy(out, args)
+	node = "node0"
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "node") {
+			node = arg
+			continue
+		}
+		keyword := ParseDeploymentKeyword(logger, arg)
+		program, ok := releaseOnlyPrograms[keyword.Cmd]
+		version := keyword.Args["version"]
+		if !ok || version == "" || version == "latest" {
+			continue
+		}
+		rows, err := queryVersionRows(dbFile, versionSource{SourceTable: "general_version", Program: program})
+		if err != nil {
+			continue
+		}
+		osName := canonicalDeployOS(nodeOS[node])
+		best := ""
+		for _, r := range rows {
+			if r.version == version {
+				best = ""
+				break
+			}
+			if !strings.HasPrefix(r.version, version+".") && !strings.HasPrefix(r.version, version+"-") {
+				continue
+			}
+			if osName != "" && r.os != "" && r.os != osName {
+				continue
+			}
+			if r.arch != "" && r.arch != packageArch() {
+				continue
+			}
+			if best == "" || releaseLess(best, r.version) {
+				best = r.version
+			}
+		}
+		if best == "" {
+			continue
+		}
+		parts := strings.SplitN(arg, ":", 2)
+		rest := strings.SplitN(parts[1], ",", 2)
+		rest[0] = best
+		out[i] = parts[0] + ":" + strings.Join(rest, ",")
+		logger.Printf("%s %s resolves to %s", keyword.Cmd, version, best)
+	}
+	return out
 }
