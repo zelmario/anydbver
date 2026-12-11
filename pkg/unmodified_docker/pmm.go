@@ -44,6 +44,12 @@ func CreatePMMContainer(logger *log.Logger, namespace string, name string, cmd s
 	// ignore the variable and still get the reset.
 	cmd_args = append(cmd_args, "-e", "PMM_ADMIN_PASSWORD="+anydbver_common.ANYDBVER_DEFAULT_PASSWORD)
 
+	// A floating tag (3, 3.11, latest) would run whatever the host pulled last
+	// time: two hosts ran 3.9.1 and 3.10.0 the day 3.11.0 was current (#22).
+	if pmmFloatingTag(args["version"]) {
+		cmd_args = append(cmd_args, "--pull=always")
+	}
+
 	cmd_args = append(cmd_args, args["docker-image"]+":"+args["version"])
 
 	env := map[string]string{}
@@ -64,6 +70,8 @@ func CreatePMMContainer(logger *log.Logger, namespace string, name string, cmd s
 			"done; echo 'admin login still fails after 5 minutes' >&2; exit 1",
 			anydbver_common.ANYDBVER_DEFAULT_PASSWORD, pmmPort),
 	}, "Error changing password", ignoreMsg, true, env)
+
+	logPMMServerVersion(logger, anydbver_common.MakeContainerHostName(logger, namespace, name), pmmPort)
 
 	// nginx "worker_processes auto" starts one worker per host core and sees
 	// through both --cpus and --cpuset-cpus: 48 workers on a 48 core host.
@@ -94,4 +102,30 @@ func nginxWorkers(args map[string]string) int {
 		}
 	}
 	return 2
+}
+
+var pmmFullVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+`)
+
+// pmmFloatingTag reports whether a pmm-server tag moves between releases. Full
+// x.y.z tags don't, so they keep using the cached image.
+func pmmFloatingTag(version string) bool {
+	return !pmmFullVersion.MatchString(version)
+}
+
+var pmmVersionField = regexp.MustCompile(`"version"\s*:\s*"([^"]+)"`)
+
+// logPMMServerVersion prints the release the container actually runs, so a
+// floating tag never hides which PMM a test used.
+func logPMMServerVersion(logger *log.Logger, container string, port string) {
+	out, err := runtools.RunGetOutput(logger, []string{
+		"docker", "exec", container, "bash", "-c",
+		fmt.Sprintf("curl -skf -u 'admin:%[1]s' https://127.0.0.1:%[2]s/v1/server/version || curl -skf -u 'admin:%[1]s' https://127.0.0.1:%[2]s/v1/version",
+			anydbver_common.ANYDBVER_DEFAULT_PASSWORD, port),
+	}, "Error reading the PMM Server version", regexp.MustCompile(".*"), false, map[string]string{}, 60)
+	if err != nil {
+		return
+	}
+	if m := pmmVersionField.FindStringSubmatch(out); m != nil {
+		logger.Printf("PMM Server version: %s", m[1])
+	}
 }

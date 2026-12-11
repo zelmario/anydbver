@@ -1181,7 +1181,10 @@ func ParseDeploymentKeyword(logger *log.Logger, keyword string) DeploymentKeywor
 	// coroot ships only as a docker image, there is no ansible role for it, so
 	// it selects the docker-image provider on its own instead of making the
 	// user write "coroot:docker-image".
-	if deployCmd == "coroot-server" {
+	// PMM Server is the same: without docker-image, "pmm:3,port=12443" reached
+	// ansible, which has no pmm-server arguments, and left an empty node with
+	// no error. pmm-client then failed two roles later.
+	if deployCmd == "coroot-server" || deployCmd == "pmm-server" {
 		if _, ok := args["docker-image"]; !ok {
 			args["docker-image"] = ""
 		}

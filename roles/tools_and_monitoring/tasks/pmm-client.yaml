@@ -35,7 +35,11 @@
   shell:
     cmd: >-
       cnt=0; until curl -k "{{pmm_full_url}}"/graph/ |grep -q grafana || [ $cnt -ge 120 ]; do cnt=$((cnt+1)); sleep 1 ; done;
-      for i in 1 2 3 4 5; do /usr/bin/pmm-admin config --server-insecure-tls --server-url="{{pmm_full_url}}" && break || sleep 5; done
+      ok=0; for i in 1 2 3 4 5; do
+      out=$(/usr/bin/pmm-admin config --server-insecure-tls --server-url="{{pmm_full_url}}" 2>&1); rc=$?; echo "$out";
+      if [ $rc -eq 0 ] || echo "$out" | grep -q 'already exists'; then ok=1; break; fi;
+      sleep 5; done;
+      if [ $ok -ne 1 ]; then echo "pmm-admin config failed 5 times: is a PMM Server running at {{ pmm_url }}?" >&2; exit 1; fi
 - name: Setup pmm-admin PMM1
   when: pmm_client_version.startswith('1.') and pmm_url != '' and install_only == ''
   register: pmm_admin_config
