@@ -68,6 +68,14 @@ def run_get_line(args, err_msg, ignore_msg=None, print_cmd=True, env=None, keep_
     return output
 
 
+# The k3d API drops a request now and then while the cluster pulls images or
+# takes its first backup. A wait loop has to retry those, not fail the deploy:
+# v0.1.55 lost a healthy k8s-pg deploy to one "TLS handshake timeout".
+K8S_TRANSIENT_ERRORS = (r"|TLS handshake timeout|Unable to connect to the server"
+                        r"|connection refused|i/o timeout|connection reset by peer"
+                        r"|the server is currently unable to handle the request")
+
+
 def k8s_wait_for_ready(ns, labels, timeout=COMMAND_TIMEOUT):
     logger.info(
         "Waiting for: kubectl wait --for=condition=ready -n {} pod -l {}".format(ns, labels))
@@ -75,7 +83,7 @@ def k8s_wait_for_ready(ns, labels, timeout=COMMAND_TIMEOUT):
         s = datetime.datetime.now()
         if run_fatal(["kubectl", "wait", "--timeout=2s", "--for=condition=ready", "-n", ns, "pod", "-l", labels],
                      "Pod ready wait problem",
-                     r"timed out waiting for the condition on|no matching resources found", False) == 0:
+                     r"timed out waiting for the condition on|no matching resources found" + K8S_TRANSIENT_ERRORS, False) == 0:
             return True
         if (datetime.datetime.now() - s).total_seconds() < 1.5:
             time.sleep(2)
@@ -90,7 +98,7 @@ def k8s_wait_for_certificate_ready(ns, name, timeout=COMMAND_TIMEOUT):
         if run_fatal(["kubectl", "wait", "--timeout=2s",
                       "--for=condition=ready", "-n", ns, "certificate", name,],
                      "Pod ready wait problem",
-                     r"timed out waiting for the condition on|no matching resources found", False) == 0:
+                     r"timed out waiting for the condition on|no matching resources found" + K8S_TRANSIENT_ERRORS, False) == 0:
             return True
         if (datetime.datetime.now() - s).total_seconds() < 1.5:
             time.sleep(2)
@@ -103,7 +111,7 @@ def k8s_wait_for_job_complete(ns, jobname, timeout=COMMAND_TIMEOUT):
     for _ in range(timeout // 2):
         s = datetime.datetime.now()
         if run_fatal(["kubectl", "-n", ns, "wait", "--for=condition=complete", jobname], "Job complete wait failed",
-                     r"not found|timed out waiting for the condition|no matching resources found", False) == 0:
+                     r"not found|timed out waiting for the condition|no matching resources found" + K8S_TRANSIENT_ERRORS, False) == 0:
             return True
         if (datetime.datetime.now() - s).total_seconds() < 1.5:
             time.sleep(2)
@@ -116,7 +124,7 @@ def k8s_wait_for_job_complete_label(ns, label, timeout=COMMAND_TIMEOUT):
     for _ in range(timeout // 2):
         s = datetime.datetime.now()
         if run_fatal(["kubectl", "-n", ns, "wait", "--for=condition=complete", "job", "-l", label], "Job complete wait failed",
-                     r"not found|timed out waiting for the condition|no matching resources found", False) == 0:
+                     r"not found|timed out waiting for the condition|no matching resources found" + K8S_TRANSIENT_ERRORS, False) == 0:
             return True
         if (datetime.datetime.now() - s).total_seconds() < 1.5:
             time.sleep(2)
@@ -140,7 +148,7 @@ def wait_for_success(cmd_with_args, fail_with_msg, ignore_error_pattern, timeout
 def k8s_check_ready(ns, labels):
     if run_fatal(["kubectl", "wait", "--for=condition=ready", "-n", ns, "pod", "-l", labels],
                  "Pod ready wait problem",
-                 r"error: timed out waiting for the condition on|error: no matching resources found", False) == 0:
+                 r"error: timed out waiting for the condition on|error: no matching resources found" + K8S_TRANSIENT_ERRORS, False) == 0:
         return True
     return False
 
@@ -688,7 +696,7 @@ def wait_for_cr_ready(ns, op, cluster_name, timeout=2*COMMAND_TIMEOUT):
             ["kubectl", "wait", "--timeout=5s", "--for=jsonpath={.status.state}=ready",
              "-n", ns, "{}/{}".format(kind, cluster_name)],
             "{} {} is not ready".format(kind, cluster_name),
-            r"timed out waiting for the condition|no matching resources found|not found",
+            r"timed out waiting for the condition|no matching resources found|not found" + K8S_TRANSIENT_ERRORS,
             # wait_for_success makes timeout/2 attempts, each about 5s here.
             timeout=timeout * 2 // 5):
         return
@@ -803,7 +811,7 @@ def run_cnpg_operator(ns, op_ver, cluster_name, instances):
              "-n", ns, "cluster.postgresql.cnpg.io/" + cluster_name],
             "CloudNativePG cluster is not reaching {} ready instances".format(
                 instances),
-            r"timed out waiting for the condition|no matching resources found",
+            r"timed out waiting for the condition|no matching resources found" + K8S_TRANSIENT_ERRORS,
             timeout=COMMAND_TIMEOUT):
         raise Exception("CloudNativePG cluster instances are not starting")
 
@@ -826,7 +834,7 @@ def run_crunchy_operator(ns, op_ver, cluster_name, instances, bundle):
              "-n", ns,
              "postgrescluster.postgres-operator.crunchydata.com/" + cluster_name],
             "Crunchy cluster is not reaching {} ready instances".format(instances),
-            r"timed out waiting for the condition|no matching resources found",
+            r"timed out waiting for the condition|no matching resources found" + K8S_TRANSIENT_ERRORS,
             timeout=COMMAND_TIMEOUT):
         raise Exception("Crunchy Postgres instances are not starting")
 
@@ -2618,7 +2626,7 @@ def deploy_pmm_ha(args):
             ["kubectl", "wait", "--for=condition=Available", "--timeout=5s",
              "-n", ns, "deployment", "--all"],
             "PMM HA operators are not becoming ready",
-            r"no matching resources found|timed out waiting for the condition",
+            r"no matching resources found|timed out waiting for the condition" + K8S_TRANSIENT_ERRORS,
             timeout=COMMAND_TIMEOUT):
         raise Exception("PMM HA operators did not become ready")
 
@@ -2659,7 +2667,7 @@ def deploy_pmm_ha(args):
              "--for=jsonpath={.status.readyReplicas}=" + str(args.pmm_ha_replicas),
              "-n", ns, "sts/pmm-ha"],
             "PMM HA StatefulSet is not reaching ready",
-            r"timed out waiting for the condition|no matching resources found",
+            r"timed out waiting for the condition|no matching resources found" + K8S_TRANSIENT_ERRORS,
             timeout=3 * COMMAND_TIMEOUT):
         raise Exception("PMM HA pods are not starting")
 
