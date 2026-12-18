@@ -38,7 +38,7 @@ If you only read one section, read [Command Anatomy](#command-anatomy) and
    - [Shared storage with NFS](#shared-storage-with-nfs)
    - [Benchmarking with sysbench](#benchmarking-with-sysbench)
 9. [Docker-image mode](#docker-image-mode)
-10. [Speeding up deploys with `install` + `cache`](#speeding-up-deploys-with-install--cache)
+10. [Faster repeat deploys (automatic)](#faster-repeat-deploys-automatic)
 11. [Managing the environment](#managing-the-environment)
 12. [Injecting network faults (chaos)](#injecting-network-faults-chaos)
 13. [Getting help from the CLI](#getting-help-from-the-cli)
@@ -1195,36 +1195,25 @@ ClickHouse (`clickhouse/clickhouse-server`), MinIO, PMM, PMM client.
 
 ---
 
-## Speeding up deploys with `install` + `cache`
+## Faster repeat deploys (automatic)
 
-For repeated deployments of the same software stack you can pre-bake a
-container image and reuse it. Two keywords drive this:
+anydbver reuses work between nodes and between deploys, with nothing to
+configure. A 3-node PXC 8.0 cluster takes about 11 minutes the first time and
+about 5.5 minutes the next time on an 8-core laptop.
 
-- `install <product>` — run the install steps only, do **not** start/
-  configure the service.
-- `cache:<name>` — the name of the baked image to create (on the first
-  deploy) or reuse (on subsequent deploys).
+- **Cache images.** After a successful deploy, a background process builds
+  an image with the node's database packages already installed. The next
+  deploy of the same software uses it and skips the package install. Covers
+  `ps`, `pxc`, `mysql`, `mariadb`, `psmdb`, `mongodb`, `pg`, `ppg` and
+  `patroni` nodes.
+- **Package download cache.** A shared Squid container caches Percona RPMs
+  and Debian packages, so each one is downloaded once.
+- **Shared dnf metadata.** EL nodes copy repository metadata refreshed once
+  per OS instead of parsing it each.
 
-First build the cache, then use it:
-
-```sh
-# 1) build a cache image called "ps-8.4.5"
-anydbver deploy install ps:8.4.5 cache:ps-8.4.5
-
-# 2) reuse it across all nodes of a real deployment
-anydbver deploy \
-          install ps:8.4.5 cache:ps-8.4.5 \
-  node1   install ps:8.4.5 cache:ps-8.4.5 \
-  node2   install ps:8.4.5 cache:ps-8.4.5 \
-  default ps:8.4.5 \
-  node1   ps:8.4.5 master:default \
-  node2   ps:8.4.5 master:default
-```
-
-Supported with `install`: MySQL, Percona Server, PSMDB, MariaDB,
-PostgreSQL, Patroni, PMM, Samba, k3s. See `CACHING.md` for the full
-story (including an optional local nginx proxy cache for package
-downloads).
+Switches: `ANYDBVER_NO_CACHE_IMAGES=1`, `ANYDBVER_NO_RPM_CACHE=1`,
+`ANYDBVER_NO_DNF_SEED=1`. `anydbver destroy --remove-cache` removes the cache
+images and the package cache. See `CACHING.md` for the details.
 
 ---
 
@@ -1237,7 +1226,7 @@ anydbver exec node0 -- bash -il         # login bash if available
 echo 'show variables' | anydbver exec node1 -- mysql
 
 anydbver destroy                        # tear down everything
-anydbver destroy --remove-cache         # and wipe the cache images too
+anydbver destroy --remove-cache         # and wipe the cache images and package cache
 ```
 
 ### Adding to an existing deployment
@@ -1408,8 +1397,9 @@ anydbver test list                  # every test command you can copy
 - **`anydbver update` keeps failing.** Check network access to GitHub;
   the version DB is fetched from
   `https://github.com/zelmario/anydbver/raw/master/anydbver_version.sql`.
-- **Old cached cluster lingers.** `anydbver destroy --remove-cache`
-  forces a clean rebuild next time.
+- **Suspect a stale cache image.** `anydbver destroy --remove-cache`
+  removes the cache images and the package cache. Deploy with
+  `ANYDBVER_NO_CACHE_IMAGES=1` to compare against a fresh install.
 - **Port conflicts.** Use `expose=<host-port>` / `port=<host-port>` to
   choose a free host port instead of the default.
 - **PMM page opens over HTTP and refuses to log in.** On Docker Desktop

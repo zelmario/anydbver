@@ -294,7 +294,8 @@
         cmd: |
           seed=/var/cache/anydbver-dnf-seed/{{ dist }}-{{ ansible_architecture }}
           test -f "$seed/.anydbver-seed" || exit 0
-          cp -a "$seed"/. /var/cache/dnf/
+          # A partial copy is worse than none: dnf then fetches its own.
+          cp -a "$seed"/. /var/cache/dnf/ || { rm -rf /var/cache/dnf/* /var/cache/dnf/.[!.]*; exit 0; }
           touch /var/cache/dnf/.anydbver-seeded
         creates: /var/cache/dnf/.anydbver-seeded
     - name: vagrant compat

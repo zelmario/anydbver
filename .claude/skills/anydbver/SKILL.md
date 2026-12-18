@@ -61,7 +61,7 @@ anydbver deploy  <node0 items>  node1  <node1 items>  node2  <node2 items>  ...
 | `=` | between an option key and its value |
 | space | next item on the same node, or (when followed by `nodeN`) next node |
 
-Cross-node references use the node literal (`master=node0`, `server=node0:8443`, `s3=node0/bucket`, `kerberos-server=node1`, `nfs-client:server=node0`). The shorthand **`default` means `node0`** (used in `master=default`, `ldap-master=default`). The colon form **`master:default`** appears in older `install` + `cache:` examples (MONGO.md, CACHING.md) and is parsed equivalently — both forms work, but if a single command mixes them, prefer one for consistency.
+Cross-node references use the node literal (`master=node0`, `server=node0:8443`, `s3=node0/bucket`, `kerberos-server=node1`, `nfs-client:server=node0`). The shorthand **`default` means `node0`** (used in `master=default`, `ldap-master=default`). The colon form **`master:default`** appears in older examples (MONGO.md) and is parsed equivalently — both forms work, but if a single command mixes them, prefer one for consistency.
 
 For the painful details (every separator, the positional `haproxy-pg:n1,n2,n3` "version slot as node list" form, what `docker-image` changes), see [`references/anatomy.md`](references/anatomy.md).
 
@@ -121,7 +121,7 @@ Each is self-contained: prereq → command → expected layout → verification 
 - **G. Operators on K3D** — k8s-ps, k8s-pxc, k8s-pg (incl. standby clusters), k8s-cnpg (CloudNativePG), k8s-crunchy (Crunchy PGO), k8s-psmdb, k8s-minio. → [`references/topologies.md#operators`](references/topologies.md#operators)
 - **H. Multi-DB / cross-product** (one PMM monitoring three DBs; side-by-side via `--namespace=`). → [`references/examples.md#multi-db`](references/examples.md#multi-db)
 - **I. Cleanup and namespaces** — `--keep` for additive growth, `--namespace=` for parallel envs, `destroy --remove-cache`. → [`references/examples.md#environment`](references/examples.md#environment)
-- **J. `install` + `cache:`** — pre-bake images for repeated deploys; great for bug-repro loops. → [`references/docker-image-and-cache.md`](references/docker-image-and-cache.md)
+- **J. Repeat deploys are faster automatically** — cache images, a shared package cache and shared dnf metadata; nothing to type. Explain the `Building ... cache image(s) in the background` and `Using cache image` lines, and the `ANYDBVER_NO_*` switches. → [`references/docker-image-and-cache.md`](references/docker-image-and-cache.md)
 - **K. Network chaos** — degrade / partition / kill nodes of an already-deployed cluster to test HA, failover, split-brain, leader re-election. → see *Chaos* below.
 
 ## Chaos — network fault injection (experimental)
@@ -186,7 +186,7 @@ Loaded on demand — open the file the user's question is closest to.
 - [`references/options.md`](references/options.md) — every option per family (mysql / pg / mongo / k8s / nfs / etc.) with per-family gotcha paragraphs. **The CLI's `deploy help <keyword>` is canonical** — these tables are dated.
 - [`references/examples.md`](references/examples.md) — every "Examples by scenario" block from `instructions.md`, plus PMM, multi-DB, NFS, bug-repro patterns.
 - [`references/topologies.md`](references/topologies.md) — recipes per topology family with deploy / layout / verification / "use this when".
-- [`references/docker-image-and-cache.md`](references/docker-image-and-cache.md) — `docker-image` mode, `install` + `cache:` system, optional nginx package-cache proxy.
+- [`references/docker-image-and-cache.md`](references/docker-image-and-cache.md) — `docker-image` mode, automatic cache images, package cache and dnf metadata seed.
 - [`references/troubleshooting.md`](references/troubleshooting.md) — diagnostic kit + symptom-organized failures.
 
 ## Output expectations

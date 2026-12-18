@@ -1,159 +1,135 @@
-# Advanced usage: caching
+# How anydbver speeds up deploys
 
-* Install nginx
-* change nginx.conf
-```
-http {
-# ....
-    proxy_cache_path /mnt/data/nginx-cache levels=1:2 keys_zone=my_cache:10m max_size=10g inactive=10080m use_temp_path=off;
+A 3-node PXC 8.0 cluster took 8 to 11 minutes on a busy 8-core laptop. Most
+of that time was not the database: every node downloaded the same RPMs,
+unpacked them, and parsed the same repository metadata, all at once on the
+same CPUs.
 
-    server {
-        listen       80;
-        server_name  repo.percona.com.local;
-        root         /usr/share/nginx/html;
+anydbver now does that work once and reuses it. All of it is automatic. You
+only need this page to understand what you see in the output, or to turn a
+mechanism off.
 
+Measured on an idle 20-core Linux host, el8 nodes, v0.1.56 against the new
+code. "Cached" is the next deploy of the same software:
 
-        location / {
-            proxy_cache my_cache;
-            proxy_pass http://repo.percona.com;
-        }
-
-        error_page 404 /404.html;
-            location = /40x.html {
-        }
-
-        error_page 500 502 503 504 /50x.html;
-            location = /50x.html {
-        }
-    }
-
-    server {
-        listen       80;
-        server_name  downloads.mariadb.com.local;
-        root         /usr/share/nginx/html;
-
-
-        location / {
-            proxy_cache my_cache;
-            proxy_pass https://downloads.mariadb.com;
-            proxy_set_header Host downloads.mariadb.com;
-            proxy_ssl_server_name on;
-        }
-    }
-```
-* Put the record in /etc/hosts on LXD server
-```
-ip_of_nginx_server repo.percona.com.local
-ip_of_nginx_server downloads.mariadb.com.local
-
-```
-* Export bash variable `export LOCAL_REPO_CACHE=1`, add to .bashrc if needed
-
-## LXD cache for base OS image
-* Export variable
-```
-export ANYDBVER_CACHE_OS_IMG=1
-```
-* During first deployment the image is cached as ${USER}-$OS-empty
-* During next deployments for the same OS the cache image speedup startup
-
-## Cache for existing package installations
-* Create a cache from image with "install" keyword
-```
-./anydbver deploy install ps:8.0.22 cache:ps-8.0.22
-```
-* Use same syntax for deployment
-```
-./anydbver deploy \
-          install ps:8.0.22 cache:ps-8.0.22 \
-  node1   install ps:8.0.22 cache:ps-8.0.22 \
-  node2   install ps:8.0.22 cache:ps-8.0.22 \
-  default ps:8.0.22 \
-  node1 ps:8.0.22 master:default \
-  node2 ps:8.0.22 master:default
-```
-
-```
-./anydbver deploy install k3s cache:k8s
-./anydbver deploy \
-        install k3s cache:k8s \
-  node1 install k3s cache:k8s \
-  node2 install k3s cache:k8s \
-  node3 install k3s cache:k8s \
-  default k3s \
-  node1 k3s-master:default \
-  node2 k3s-master:default \
-  node3 k3s-master:default \
-  default k8s-pmm k8s-pxc
-```
-
-```
-./anydbver deploy install pg:13 patroni cache:pg13-patroni
-./anydbver deploy \
-          install pg:13 patroni cache:pg13-patroni \
-  node1   install pg:13 patroni cache:pg13-patroni \
-  node2   install pg:13 patroni cache:pg13-patroni \
-  default pg:13 patroni \
-  node1   pg:13 master:default patroni etcd-ip:default \
-  node2   pg:13 master:default patroni etcd-ip:default
-```
-
-After making an image you can omit all keywords in deployment except for cache:name
-```
-./anydbver deploy install psmdb:4.2.12 cache:psmdb-4.2.12
-./anydbver deploy \
-  default hostname:rs0-0 cache:psmdb-4.2.12 \
-  node1   hostname:rs0-1 cache:psmdb-4.2.12 \
-  node2   hostname:rs0-2 cache:psmdb-4.2.12 \
-  \
-  default psmdb:4.2.12 replica-set:rs0 \
-  node1   psmdb:4.2.12 master:default replica-set:rs0 \
-  node2   psmdb:4.2.12 master:default replica-set:rs0
-```
-
-* Currently mysql/Percona Server/Percona Server for MongoDB/MariaDB/Postgres/Patroni/PMM/Samba/k3s support install keyword
-
-* Kubernetes example:
-
-6m32.907s cached:
-```
-./anydbver deploy cache:k3s-master install k3s node1 cache:k3s-worker install k3s-master:default
-./anydbver deploy \
-  node0 cache:k3s-master \
-  node1 cache:k3s-worker \
-  node2 cache:k3s-worker \
-  node3 cache:k3s-worker \
-  node0 k3s \
-  node1 k3s-master:node0 \
-  node2 k3s-master:node0 \
-  node3 k3s-master:node0 \
-  node0 k8s-pxc
-```
-
-10m3.539s without cache:
-```
-./anydbver deploy \
-  node0 k3s \
-  node1 k3s-master:node0 \
-  node2 k3s-master:node0 \
-  node3 k3s-master:node0 \
-  node0 k8s-pxc
-```
-Both k3s-master and k3s-worker caches could be used for all operators, not only for Percona Operator for PXC.
-
-## Shared dnf metadata for EL nodes
-Every EL node used to download and parse the BaseOS, AppStream, extras and EPEL metadata on its own, about 48 s of CPU-bound work per node. On an 8-core machine a 10-node sharded cluster spent 7 minutes there and then hit the playbook timeout.
-
-anydbver now runs `dnf makecache` once per EL version (el8, el9, el10) and architecture, before it creates the containers. The result lives in `~/.cache/anydbver/data/dnf-seed/` and is reused for 6 hours. Each node gets the directory read-only and copies it into its own `/var/cache/dnf`, so the first dnf call on a node takes about a second.
-
-Measured on an 8-core WSL2 host, PSMDB 8.0 on el8:
-
-| Deployment | Before | Seed refreshed | Seed reused |
+| Deploy | v0.1.56 | First deploy | Cached |
 |---|---|---|---|
-| 3-node replica set | 270 s | 200 s | 167 s |
-| 10-node sharded cluster | failed at 20 min timeout | | 487 s |
+| PXC 8.0, 3 nodes (galera) | 254 s, 256 s | 270 s | 200 s |
+| PSMDB 8.0, 3-node replica set | 113 s | 101 s | 43 s |
+| PostgreSQL 17, primary + replica | 84 s | 82 s | 63 s |
 
-The seed is not reused for longer because EPEL removes superseded packages daily, and stale metadata can point at RPMs that are gone. To turn it off:
+On a busy 8-core WSL2 laptop the gap is wider: PSMDB went from 290 s to 142 s.
+
+The first deploy costs about the same as before. With the package cache
+already holding the PXC RPMs (another user or cluster downloaded them), a
+first PXC deploy took 237 s. The rest of a cached deploy is the cluster
+itself: starting the database and, for PXC, SST to the joiners one at a time.
+
+## 1. Cache images: install the packages once
+
+The slowest step of a deploy is the package install, about 4 minutes per node
+on a 3-node cluster. A cache image is the node image with the database
+packages already installed.
+
+After a successful deploy, anydbver builds the cache images that were missing
+in a detached background process. The deploy itself never waits for one:
+
+```text
+Building 2 cache image(s) in the background, so the next deploy of this software skips the package install (log: ~/.cache/anydbver/cache-build/build.log)
 ```
+
+The next deploy with the same software uses them:
+
+```text
+Using cache image zelmar/anydbver-cache:3d96f53680c6... for [pxc:8.0,clustercheck]: its packages are already installed
+```
+
+How it works:
+
+* A throwaway node from the regular node image runs the playbook with
+  `install_only`, and anydbver commits the result. The database is never
+  initialized in the image: the real deploy configures and starts it.
+* The key covers the OS, node image, ansible image, version database and the
+  node's keywords. A new anydbver release or `anydbver update` starts new
+  images, so you never get an older minor version from a stale image.
+* Only database server keywords are cached: `ps`, `pxc`, `mysql`, `mariadb`,
+  `psmdb`, `mongodb`, `pg`, `ppg` and `patroni`. A node with any other keyword
+  (pmm-client, proxysql, haproxy, and so on) installs from scratch.
+* anydbver keeps the 12 newest images. Each adds about 1 GB on top of the
+  node image for PXC 8.0, mostly the server binaries. A build that fails is
+  not retried for 24 hours.
+
+Remove the images, together with the package cache below:
+
+```sh
+anydbver destroy --remove-cache
+```
+
+Turn cache images off:
+
+```sh
+export ANYDBVER_NO_CACHE_IMAGES=1
+```
+
+## 2. Package download cache
+
+Every node used to download its own packages: a 3-node PXC cluster fetched the
+same 154 MB of Percona RPMs three times, and every redeploy fetched them again.
+
+anydbver runs one Squid container per user, `anydbver-rpm-cache-<user>`, with a
+10 GB cache on the Docker volume of the same name. While a playbook runs, the
+container joins the namespace network and each node gets a `proxy=` line in
+`dnf.conf` (or an apt proxy file). Both go away when the playbook ends, so a
+finished node never depends on the cache.
+
+* Packages from plain HTTP repositories are cached: repo.percona.com and the
+  Debian mirrors. Repository metadata is always fetched fresh.
+* HTTPS repositories (Rocky BaseOS and AppStream, EPEL, PGDG) go through the
+  proxy as an uncached tunnel.
+* Three nodes asking for the same RPM wait for one download.
+
+Measured with PXC 8.0: the RPM download took 44 s with an empty cache and 13 s
+from the cache. Turn it off:
+
+```sh
+export ANYDBVER_NO_RPM_CACHE=1
+```
+
+## 3. Shared dnf metadata for EL nodes
+
+Every EL node used to download and parse the BaseOS, AppStream, extras and
+EPEL metadata on its own, about 48 s of CPU-bound work per node. On an 8-core
+machine a 10-node sharded cluster spent 7 minutes there and then hit the
+playbook timeout.
+
+anydbver runs `dnf makecache` once per EL version (el8, el9, el10) and
+architecture. The result lives in `~/.cache/anydbver/data/dnf-seed/`, and each
+node copies it into its own `/var/cache/dnf`.
+
+* A seed younger than 6 hours is used as is.
+* Up to 24 hours old, the deploy still uses it without waiting, and a
+  detached `anydbver-dnf-seed-<user>-<os>` container refreshes it for the next
+  deploy.
+* Older or missing, anydbver refreshes it while it creates the containers,
+  and waits for it only right before the playbook. On a busy host the refresh
+  alone took over 4 minutes.
+
+EPEL removes superseded packages daily, which is why the seed is not reused
+for longer: stale metadata can point at RPMs that are gone. To turn it off:
+
+```sh
 export ANYDBVER_NO_DNF_SEED=1
 ```
+
+## 4. Ansible pipelining
+
+Ansible sends each module over the open SSH connection instead of copying it to
+a temporary file first. On a 3-node deploy that halves the overhead of each
+task, from 1.3 s to 0.6 s, and a cluster deploy runs about 70 tasks.
+
+## What used to be here
+
+Older versions of this page described an `install` keyword, a `cache:<name>`
+keyword, `LOCAL_REPO_CACHE` with a hand-made nginx proxy, and
+`ANYDBVER_CACHE_OS_IMG`. Those belonged to the Python and LXD version of
+anydbver and do nothing in the current one. The mechanisms above replace them.

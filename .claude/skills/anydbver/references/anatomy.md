@@ -38,7 +38,7 @@ Cross-node refs use the literal node token. The CLI rewrites it to the container
 |------|-------|
 | `master=node0` | Source/primary on node0 (MySQL, PG, PSMDB, valkey). For ClickHouse, the node whose Keeper the cluster uses. |
 | `master=default` | Same as `master=node0`. `default` is anydbver's alias for node0. |
-| `master:default` | Same again — colon form, used in older `install` + `cache:` examples (CACHING.md, MONGO.md). Both colon and equals forms are accepted by the parser. |
+| `master:default` | Same again — colon form, used in older examples (MONGO.md). Both colon and equals forms are accepted by the parser. |
 | `primary=node0` | Same as `master=` for PG (either form works). |
 | `server=node0:8443` | Cross-node reference with port (used by `pmm-client:server=`). The port is the **internal container port** — see PMM gotcha. |
 | `s3=node0/bucket` | MinIO endpoint reference (used by `pgbackrest:s3=`, `pbm:s3=`). |

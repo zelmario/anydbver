@@ -1,6 +1,6 @@
-# `docker-image` mode + `install` / `cache:` system
+# `docker-image` mode + automatic deploy caches
 
-> Verified on 2026-05-07 against `instructions.md`, `CACHING.md`.
+> Verified on 2026-12-18 against `instructions.md`, `CACHING.md` and the code.
 
 ## `docker-image` modifier
 
@@ -40,134 +40,46 @@ anydbver deploy minio:docker-image  node1 pg pgbackrest:s3=node0
 - Custom my.cnf / postgresql.conf / mongod.conf via `opts-file`.
 - Anything that depends on systemd services (the unmodified upstream image runs the binary directly).
 
-## `install` + `cache:` system
+## Automatic deploy caches
 
-For repeated deployments of the same software stack you can pre-bake a container image and reuse it. Two keywords drive this:
+Repeat deploys are faster with nothing to type. Measured on an idle 20-core host, the next deploy of the same software takes 200 s instead of 255 s for 3-node PXC 8.0, 43 s instead of 113 s for a 3-node PSMDB replica set, and 63 s instead of 84 s for a PostgreSQL primary + replica. The first deploy costs about the same as before. Details in `CACHING.md`.
 
-- `install <product>` — run install steps only, do **not** start/configure the service.
-- `cache:<name>` — bake the image (first deploy) or reuse it (subsequent deploys), keyed by `<name>`.
+**Cache images.** After a successful deploy, anydbver starts a detached `anydbver cache-build` process and prints:
 
-The pattern is **two passes**: build the cache once, then reference it across many nodes.
-
-```sh
-# 1) Build a cache called "ps-8.4.5"
-anydbver deploy install ps:8.4.5 cache:ps-8.4.5
-
-# 2) Reuse it across all nodes of a real deployment
-anydbver deploy \
-          install ps:8.4.5 cache:ps-8.4.5 \
-  node1   install ps:8.4.5 cache:ps-8.4.5 \
-  node2   install ps:8.4.5 cache:ps-8.4.5 \
-  default ps:8.4.5 \
-  node1   ps:8.4.5 master:default \
-  node2   ps:8.4.5 master:default
+```text
+Building 2 cache image(s) in the background, so the next deploy of this software skips the package install (log: ~/.cache/anydbver/cache-build/build.log)
 ```
 
-The double `install ... cache:` line per node is real: the first invocation pulls/uses the cache image, the second runs the actual configure-and-start step.
+It runs the playbook with `install_only` on a throwaway node (namespace `cachebuild-<hash>`) and commits it as `<user>/anydbver-cache:<hash>`. The next deploy prints `Using cache image ... its packages are already installed`. The database is never initialized in the image.
 
-**Supported with `install`:** `mysql`, `percona-server`, `psmdb`, `mariadb`, `postgresql`, `patroni`, `pmm-server`, samba, `k3s`. (Per CACHING.md.)
+- Only nodes whose keywords are all database servers get one: `ps`, `pxc`, `mysql`, `mariadb`, `psmdb`, `mongodb`, `pg`, `ppg`, `patroni`. Anything else on the node (pmm-client, proxysql, haproxy, pbm...) means a normal install.
+- The key covers OS, node image, ansible image, version DB and keywords. A release or `anydbver update` means new images, never a stale minor version.
+- Nodes with different keyword args get different images: `pxc:8.0,clustercheck` and `pxc:8.0,master=node0,galera` are two images.
+- 12 newest kept; a failed build is not retried for 24 h (marker in `~/.cache/anydbver/cache-build/<hash>.failed`).
+- A deploy started while the build still runs simply installs as usual.
 
-**Examples from CACHING.md:**
+**Package download cache.** One Squid container per user, `anydbver-rpm-cache-<user>`, volume of the same name, 10 GB. It joins the namespace network only while the playbook runs, and the nodes' `proxy=` line in `dnf.conf` (or `/etc/apt/apt.conf.d/00anydbver-rpm-cache`) exists only for that time. Caches HTTP repos (repo.percona.com, Debian mirrors); HTTPS repos pass through uncached. Destroy disconnects it first so it never goes down with a namespace.
 
-```sh
-# k3s cache for repeated operator deploys
-anydbver deploy install k3s cache:k8s
-anydbver deploy \
-        install k3s cache:k8s \
-  node1 install k3s cache:k8s \
-  node2 install k3s cache:k8s \
-  node3 install k3s cache:k8s \
-  default k3s \
-  node1 k3s-master:default \
-  node2 k3s-master:default \
-  node3 k3s-master:default \
-  default k8s-pmm k8s-pxc
+**Switches.** `ANYDBVER_NO_CACHE_IMAGES=1`, `ANYDBVER_NO_RPM_CACHE=1`, `ANYDBVER_NO_DNF_SEED=1`. Use the first to rule out a cache image when a repro behaves oddly. `anydbver destroy --remove-cache` removes the cache images and the package cache.
 
-# PG 13 + Patroni
-anydbver deploy install pg:13 patroni cache:pg13-patroni
-anydbver deploy \
-          install pg:13 patroni cache:pg13-patroni \
-  node1   install pg:13 patroni cache:pg13-patroni \
-  node2   install pg:13 patroni cache:pg13-patroni \
-  default pg:13 patroni \
-  node1   pg:13 master:default patroni etcd-ip:default \
-  node2   pg:13 master:default patroni etcd-ip:default
-
-# k3s server + worker caches with timing
-# 6m32s cached vs 10m3s without
-anydbver deploy cache:k3s-master install k3s node1 cache:k3s-worker install k3s-master:default
-anydbver deploy \
-  node0 cache:k3s-master \
-  node1 cache:k3s-worker \
-  node2 cache:k3s-worker \
-  node3 cache:k3s-worker \
-  node0 k3s \
-  node1 k3s-master:node0 \
-  node2 k3s-master:node0 \
-  node3 k3s-master:node0 \
-  node0 k8s-pxc
-```
-
-**`master:default` (colon).** This is the older `install`/`cache:` form. The parser accepts both `master:default` and `master=default`; `default` itself is the `node0` alias. If a single command mixes both forms, prefer one for consistency.
-
-**When this pays off:**
-- Bug-repro loops where you destroy + redeploy the same stack many times.
-- Multi-node deployments where every node would otherwise run the same package-install steps.
-
-**Cache cleanup.** `anydbver destroy --remove-cache` wipes cache images alongside containers. Cache images live as Docker images (`docker image ls | grep anydbver-cache`).
+**Legacy syntax.** `install <product>`, `cache:<name>`, `LOCAL_REPO_CACHE` and `ANYDBVER_CACHE_OS_IMG` come from the Python/LXD anydbver and do nothing in the Go CLI. Don't suggest them.
 
 ## Shared dnf metadata (automatic, EL nodes)
 
-Since the next release after v0.1.47, anydbver runs `dnf makecache` once per EL version (el8, el9, el10) before it creates containers, and every node copies that result instead of parsing BaseOS, AppStream and EPEL metadata itself. The seed lives in `~/.cache/anydbver/data/dnf-seed/` and is reused for 6 hours. You see `Refreshing dnf metadata for el8 once...` at the start of a deploy when it refreshes.
+anydbver runs `dnf makecache` once per EL version (el8, el9, el10) and every node copies the result instead of parsing BaseOS, AppStream and EPEL metadata itself. The seed lives in `~/.cache/anydbver/data/dnf-seed/<os>-<arch>` (a symlink to the current copy).
 
-Measured on 8 cores: a 3-node PSMDB replica set went from 270 s to 167 s, and a 10-node sharded cluster finishes in about 8 minutes instead of hitting the playbook timeout. The playbook timeout also grows by 4 minutes per node over 3. Turn the seed off with `ANYDBVER_NO_DNF_SEED=1` if you suspect stale metadata.
+- Younger than 6 h: used as is.
+- 6 to 24 h: used without waiting; a detached `anydbver-dnf-seed-<user>-<os>` container refreshes it for the next deploy.
+- Older or missing: refreshed while the containers are created (`Refreshing dnf metadata for el8 once, in parallel with node creation`); the playbook waits for it.
 
-## Optional: nginx package proxy cache
-
-For deploys on a slow internet connection, you can run a local nginx proxy that caches Percona / MariaDB package downloads. Per CACHING.md:
-
-```nginx
-# /etc/nginx/conf.d/anydbver-cache.conf (excerpt)
-proxy_cache_path /mnt/data/nginx-cache levels=1:2 keys_zone=my_cache:10m max_size=10g inactive=10080m use_temp_path=off;
-
-server {
-    listen 80;
-    server_name repo.percona.com.local;
-    location / { proxy_cache my_cache; proxy_pass http://repo.percona.com; }
-}
-
-server {
-    listen 80;
-    server_name downloads.mariadb.com.local;
-    location / { proxy_cache my_cache; proxy_pass https://downloads.mariadb.com;
-                 proxy_set_header Host downloads.mariadb.com; proxy_ssl_server_name on; }
-}
-```
-
-Then on the LXD/Docker host:
-
-```text
-ip_of_nginx_server  repo.percona.com.local
-ip_of_nginx_server  downloads.mariadb.com.local
-```
-
-…in `/etc/hosts`, plus `export LOCAL_REPO_CACHE=1` (add to `~/.bashrc`).
-
-## OS-image cache
-
-```sh
-export ANYDBVER_CACHE_OS_IMG=1
-```
-
-First deploy caches the base OS image as `${USER}-$OS-empty`; subsequent deploys for the same OS reuse it. Reduces container startup latency.
+Turn the seed off with `ANYDBVER_NO_DNF_SEED=1` if you suspect stale metadata.
 
 ## Decision rules
 
 | Situation | Use |
 |-----------|-----|
 | Single deploy, throwaway | Plain `anydbver deploy` |
-| Repeated deploys of the same stack | `install` + `cache:` |
+| Repeated deploys of the same stack | Plain `anydbver deploy`; the second one uses cache images |
+| Repro looks different from a fresh install | `ANYDBVER_NO_CACHE_IMAGES=1 anydbver deploy ...` |
 | Need unmodified upstream image | `docker-image` |
 | Need custom `my.cnf` etc. | Plain (no `docker-image`) — the `opts-file` overlay only runs in package mode |
-| Slow internet, repeated installs | nginx proxy + `LOCAL_REPO_CACHE=1` |
-| Fast container restart, same OS | `ANYDBVER_CACHE_OS_IMG=1` |

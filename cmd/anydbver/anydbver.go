@@ -6,8 +6,6 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"database/sql"
-	_ "embed"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -34,9 +32,6 @@ import (
 	"golang.org/x/term"
 	_ "modernc.org/sqlite"
 )
-
-//go:embed Dockerfile.anydbver.cache
-var embeddedDockerfileCache string
 
 var (
 	Build     = "unknown"
@@ -463,6 +458,9 @@ func deleteNamespace(logger *log.Logger, provider string, namespace string) {
 		}
 
 		net := getNetworkName(logger, namespace)
+		// The shared package cache is on the network while a playbook runs,
+		// and it must not go down with this namespace.
+		disconnectRpmCache(logger, namespace)
 		args := []string{"docker", "ps", "-a", "--filter", "network=" + net, "--format", "{{.ID}}"}
 
 		env := map[string]string{}
@@ -588,152 +586,6 @@ func computeSHA256(input string) string {
 	return hex.EncodeToString(hash[:])
 }
 
-func getBaseImageForOS(osver string) string {
-	// Map OS versions to their base Docker images
-	baseImageMap := map[string]string{
-		"el7":          "centos:centos7",
-		"el8":          "rockylinux:8",
-		"el9":          "rockylinux:9",
-		"el10":         "rockylinux/rockylinux:10",
-		"focal":        "ubuntu:focal",
-		"20.04":        "ubuntu:focal",
-		"ubuntu-20.04": "ubuntu:focal",
-		"ubuntu20.04":  "ubuntu:focal",
-		"jammy":        "ubuntu:jammy",
-		"22.04":        "ubuntu:jammy",
-		"ubuntu-22.04": "ubuntu:jammy",
-		"ubuntu22.04":  "ubuntu:jammy",
-		"noble":        "ubuntu:noble",
-		"24.04":        "ubuntu:noble",
-		"ubuntu-24.04": "ubuntu:noble",
-		"ubuntu24.04":  "ubuntu:noble",
-		"bookworm":     "debian:bookworm",
-		"debian-12":    "debian:bookworm",
-	}
-
-	if baseImage, ok := baseImageMap[osver]; ok {
-		return baseImage
-	}
-	// Default to rockylinux:8
-	return "rockylinux:8"
-}
-
-func buildCacheImage(logger *log.Logger, deployArgs []string, osver string, user string) string {
-	if len(deployArgs) == 0 {
-		return ""
-	}
-
-	// Generate ansible deployment arguments from deployment keywords
-	ansible_deployment_args := ""
-	for _, arg := range deployArgs {
-		deployment_keyword := ParseDeploymentKeyword(logger, arg)
-		// Skip master references that point to the same node (not applicable for cache)
-		if mstr, ok := deployment_keyword.Args["master"]; ok && mstr != "" {
-			// For cache, we can keep master but it won't be used during build
-		}
-		ansible_deployment_args = ansible_deployment_args + " " + handleDeploymentKeyword(logger, "ansible_arguments", arg)
-	}
-
-	// Add cache-specific extra vars
-	ansible_deployment_args = ansible_deployment_args + " extra_sync_is_required='0' extra_install_only='1'"
-
-	// Generate inventory line (similar to deployHost but for local connection)
-	inventoryLine := fmt.Sprintf("localhost ansible_connection=local ansible_python_interpreter=/usr/bin/python3 ansible_ssh_common_args='-o StrictHostKeyChecking=no ' %s", strings.TrimSpace(ansible_deployment_args))
-
-	// Create a sanitized copy of the inventory line for hashing (ignore volatile keys)
-	sanitizedInventoryLine := inventoryLine
-	excludedKeys := []string{
-		"extra_cluster_name",
-		"extra_db_password",
-		"extra_db_user",
-		"extra_master_ip",
-		"extra_postgresql_version",
-		"extra_start_db",
-		"extra_mongo_replicaset",
-		"extra_mongo_shardsrv",
-		"extra_mongo_configsrv",
-		"extra_mongos_shard",
-		"extra_mongos_cfg",
-	}
-	for _, key := range excludedKeys {
-		re := regexp.MustCompile(`\s*` + regexp.QuoteMeta(key) + `='[^']*'`)
-		sanitizedInventoryLine = re.ReplaceAllString(sanitizedInventoryLine, "")
-	}
-
-	// Create a hash from the sanitized inventory line and OS version (so cache is insensitive to excluded keys)
-	hashInput := fmt.Sprintf("%s:%s", osver, strings.TrimSpace(sanitizedInventoryLine))
-	hash := computeSHA256(hashInput)
-	safeUser := strings.ReplaceAll(user, ".", "-")
-	cacheImageName := fmt.Sprintf("%s/anydbver-cache:%s", safeUser, hash)
-
-	// Check if image already exists
-	args := []string{"docker", "images", "-q", cacheImageName}
-	env := map[string]string{}
-	errMsg := "Error checking cache image"
-	ignoreMsg := regexp.MustCompile("ignore this")
-
-	output, err := runtools.RunGetOutput(logger, args, errMsg, ignoreMsg, false, env, runtools.COMMAND_TIMEOUT)
-	if err == nil && strings.TrimSpace(output) != "" {
-		logger.Printf("Cache image %s already exists, skipping build\n", cacheImageName)
-		return cacheImageName
-	}
-
-	// Base64 encode the inventory line to safely pass it as a build argument
-	inventoryLineEncoded := base64.StdEncoding.EncodeToString([]byte(inventoryLine))
-
-	// Find Dockerfile.anydbver.cache - check in current working directory first
-	cwd, err := os.Getwd()
-	if err != nil {
-		logger.Printf("Warning: Could not get current working directory, using basic OS image\n")
-		return ""
-	}
-
-	dockerfilePath := filepath.Join(cwd, "Dockerfile.anydbver.cache")
-	var tmpDockerfile *os.File
-	if _, err := os.Stat(dockerfilePath); os.IsNotExist(err) {
-		// Try in the config directory
-		configDir := filepath.Dir(anydbver_common.GetConfigPath(logger))
-		dockerfilePath = filepath.Join(configDir, "Dockerfile.anydbver.cache")
-		if _, err := os.Stat(dockerfilePath); os.IsNotExist(err) {
-			logger.Printf("No Dockerfile.anydbver.cache, so no cache image for %v: this node installs its packages from scratch, which takes several minutes\n", deployArgs)
-			return ""
-		} else {
-			// Use config directory as build context if Dockerfile is there
-			cwd = configDir
-		}
-	}
-
-	// Get base image for the OS version
-	baseImage := getBaseImageForOS(osver)
-
-	// Pass the base64-encoded inventory line and base image as build arguments
-	buildArgs := []string{
-		"docker", "build",
-		"-t", cacheImageName,
-		"--build-arg", "BASE_IMAGE=" + baseImage,
-		"--build-arg", "ANSIBLE_INVENTORY_B64=" + inventoryLineEncoded,
-		"-f", dockerfilePath,
-		cwd,
-	}
-
-	logger.Printf("Building cache image for %v, first time for this combination so it installs packages and takes several minutes (later deploys reuse it)\n", deployArgs)
-
-	errMsg = "Error building cache image"
-	if rc := runtools.RunFatal(logger, buildArgs, errMsg, ignoreMsg, true, env); rc != 0 {
-		logger.Printf("Cache image build failed or timed out, falling back to base image\n")
-		return ""
-	}
-
-	// Clean up temporary Dockerfile if we created one
-	if tmpDockerfile != nil {
-		if err := os.Remove(tmpDockerfile.Name()); err != nil {
-			logger.Printf("Warning: Could not remove temporary Dockerfile %s: %v\n", tmpDockerfile.Name(), err)
-		}
-	}
-
-	return cacheImageName
-}
-
 func createContainer(logger *log.Logger, config ContainerConfig) {
 	name := config.Name
 	osver := config.OSVersion
@@ -741,7 +593,6 @@ func createContainer(logger *log.Logger, config ContainerConfig) {
 	expose_port := config.ExposePort
 	provider := config.Provider
 	namespace := config.Namespace
-	user := anydbver_common.GetUser(logger)
 
 	// --keep means "add to the existing environment", so a node that is already
 	// there is reused. Without this docker run fails on the duplicate name and
@@ -797,18 +648,7 @@ func createContainer(logger *log.Logger, config ContainerConfig) {
 		args = append(args, []string{"-p", expose_port}...)
 	}
 
-	// Use cache image if DeployArgs is provided, otherwise use basic OS image
-	// Cache images only apply to ansible (docker) provider, not kubectl/k3d
-	imageName := anydbver_common.GetDockerImageName(osver, user)
-	if len(config.DeployArgs) > 0 && config.Provider != "kubectl" {
-		cacheImageName := buildCacheImage(logger, config.DeployArgs, osver, user)
-		if cacheImageName != "" {
-			imageName = cacheImageName
-			logger.Printf("Using cache image %s for deployment %v\n", cacheImageName, config.DeployArgs)
-		}
-	}
-
-	args = append(args, imageName)
+	args = append(args, nodeImage(logger, config))
 	env := map[string]string{}
 	errMsg := "Error creating container"
 	ignoreMsg := regexp.MustCompile("ignore this")
@@ -1690,16 +1530,24 @@ func findProjectRoot() string {
 }
 
 func runPlaybook(logger *log.Logger, namespace string, ansible_hosts_run_file string, verbose bool) {
+	if err := runPlaybookErr(logger, namespace, ansible_hosts_run_file, verbose); err != nil {
+		os.Exit(runtools.ANYDBVER_ANSIBLE_PROBLEM)
+	}
+}
+
+// runPlaybookErr is runPlaybook for callers that clean up after a failure,
+// like the background cache image builder.
+func runPlaybookErr(logger *log.Logger, namespace string, ansible_hosts_run_file string, verbose bool) error {
 	user := anydbver_common.GetUser(logger)
 
 	fileInfo, err := os.Stat(ansible_hosts_run_file)
 	if os.IsNotExist(err) || (err == nil && fileInfo.Size() == 0) {
 		logger.Println("no traditional installations with systemd, skipping ansible")
-		return
+		return nil
 	}
 	if err != nil {
 		logger.Println("Can't stat ansible hosts file", err)
-		return
+		return nil
 	}
 
 	volumes := []string{
@@ -1747,10 +1595,24 @@ func runPlaybook(logger *log.Logger, namespace string, ansible_hosts_run_file st
 	ansible_command := "cd /vagrant;export ANSIBLE_INVENTORY_UNPARSED_FAILED=True;" +
 		"if ! ansible -i ansible_hosts_run all --list-hosts 2>&1 | grep -q 'hosts ([1-9]'; then " +
 		"echo 'FAILED! the generated inventory has no usable hosts:'; ansible -i ansible_hosts_run all --list-hosts; cat ansible_hosts_run; exit 3; fi;" +
-		"until ansible -m ping -i ansible_hosts_run all &>/dev/null ; do sleep 1; done ; ANSIBLE_FORCE_COLOR=True ANSIBLE_DISPLAY_SKIPPED_HOSTS=False ansible-playbook -i ansible_hosts_run --forks 16 playbook.yml"
+		"until ansible -m ping -i ansible_hosts_run all &>/dev/null ; do sleep 1; done ; "
 
+	// Pipelining sends each module over the open SSH connection instead of
+	// copying it to a temp file first: half the per-task overhead, measured
+	// at 0.6 s instead of 1.3 s per task on a 3-node deploy.
+	playbook_command := "ANSIBLE_PIPELINING=True ANSIBLE_FORCE_COLOR=True ANSIBLE_DISPLAY_SKIPPED_HOSTS=False ansible-playbook -i ansible_hosts_run --forks 16 playbook.yml"
 	if verbose {
-		ansible_command += " -vvv"
+		playbook_command += " -vvv"
+	}
+
+	if proxy := ensureRpmCache(logger, namespace); proxy != "" {
+		defer disconnectRpmCache(logger, namespace)
+		adhoc := "ANSIBLE_PIPELINING=True ansible all -i ansible_hosts_run --forks 16 -m shell -a "
+		ansible_command += adhoc + "'" + rpmCacheSetScript + "' >/dev/null 2>&1; " +
+			playbook_command + "; rc=$?; " +
+			adhoc + "'" + rpmCacheUnsetScript + "' >/dev/null 2>&1; exit $rc"
+	} else {
+		ansible_command += playbook_command
 	}
 
 	cmd_args = append(cmd_args, ansible_command)
@@ -1777,8 +1639,9 @@ func runPlaybook(logger *log.Logger, namespace string, ansible_hosts_run_file st
 		if strings.Contains(err.Error(), "timed out") && lastTask != "" {
 			logger.Printf("Timed out during: %s", lastTask)
 		}
-		os.Exit(runtools.ANYDBVER_ANSIBLE_PROBLEM)
+		return err
 	}
+	return nil
 }
 
 // inventoryDecimalValue matches an inventory value that is a bare decimal,
@@ -2522,7 +2385,7 @@ func deployHosts(logger *log.Logger, ansible_hosts_run_file string, provider str
 			containers = append(containers, ContainerConfig{Name: node, Provider: "docker-image", Namespace: namespace, Keep: keep})
 		}
 	}
-	seedDnfMetadata(logger, containers)
+	waitDnfSeed := seedDnfMetadata(logger, containers)
 	createNamespace(logger, containers, namespace)
 	var nodeIdxs []int
 	for k := range nodeDefinitions {
@@ -2573,7 +2436,9 @@ func deployHosts(logger *log.Logger, ansible_hosts_run_file string, provider str
 		}
 	}
 
+	waitDnfSeed()
 	runPlaybook(logger, namespace, ansible_hosts_run_file, verbose)
+	startCacheImageBuilds(logger)
 
 	corootServers, corootTargets := buildCorootTargets(logger, nodeDefinitions, nodeIdxs)
 	unmodified_docker.SetupCoroot(logger, namespace, corootServers, corootTargets)
@@ -3053,10 +2918,11 @@ func main() {
 			removeCache, _ := cmd.Flags().GetBool("remove-cache")
 			if removeCache {
 				removeCacheImages(logger)
+				removeRpmCache(logger)
 			}
 		},
 	}
-	destroyCmd.Flags().BoolP("remove-cache", "", false, "Also remove anydbver-cache images")
+	destroyCmd.Flags().BoolP("remove-cache", "", false, "Also remove anydbver-cache images and the package download cache")
 	updateCmd := &cobra.Command{
 		Use:   "update",
 		Short: "Deletes current version information database and downloads latest one from https://github.com/zelmario/anydbver/blob/master/anydbver_version.sql",
@@ -3070,6 +2936,15 @@ func main() {
 				os.Remove(dbFile)
 				anydbver_common.UpdateSqliteDatabase(logger, dbFile)
 			}
+		},
+	}
+	cacheBuildCmd := &cobra.Command{
+		Use:    "cache-build",
+		Short:  "Build cache images (started by deploy in the background)",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		Run: func(cmd *cobra.Command, args []string) {
+			runCacheBuilds(logger, args[0])
 		},
 	}
 	playbookCmd := &cobra.Command{
@@ -3108,6 +2983,7 @@ func main() {
 	rootCmd.AddCommand(updateCmd)
 	rootCmd.AddCommand(testCmd)
 	rootCmd.AddCommand(playbookCmd)
+	rootCmd.AddCommand(cacheBuildCmd)
 
 	containerCmd := &cobra.Command{
 		Use:   "container",
