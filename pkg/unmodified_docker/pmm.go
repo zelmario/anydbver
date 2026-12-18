@@ -43,6 +43,11 @@ func CreatePMMContainer(logger *log.Logger, namespace string, name string, cmd s
 	// PMM_ADMIN_PASSWORD sets it at start without the policy; older images
 	// ignore the variable and still get the reset.
 	cmd_args = append(cmd_args, "-e", "PMM_ADMIN_PASSWORD="+anydbver_common.ANYDBVER_DEFAULT_PASSWORD)
+	// Grafana restarts several times while PMM starts. Logins tried in that
+	// window fail, and after 5 failures Grafana blocks the admin user for 5
+	// minutes, so every pmm-client registration failed on PMM 3.12.0. This is
+	// a test environment: turn the lockout off.
+	cmd_args = append(cmd_args, "-e", "GF_SECURITY_DISABLE_BRUTE_FORCE_LOGIN_PROTECTION=true")
 
 	// A floating tag (3, 3.11, latest) would run whatever the host pulled last
 	// time: two hosts ran 3.9.1 and 3.10.0 the day 3.11.0 was current (#22).
@@ -57,19 +62,23 @@ func CreatePMMContainer(logger *log.Logger, namespace string, name string, cmd s
 	ignoreMsg := regexp.MustCompile("ignore this")
 	runtools.RunFatal(logger, cmd_args, errMsg, ignoreMsg, true, env)
 
-	runtools.RunFatal(logger, []string{
+	// Wait for PMM to be ready without credentials, then check a real login.
+	// A fixed 30s wait failed as soon as the container ran with a CPU limit and
+	// started slower. Success is a real login, not grafana-cli's exit code: on
+	// PMM 3.11 it printed a password policy error, the deploy went on, and
+	// every pmm-client failed later with "Invalid username or password". The
+	// loops end before runtools' 300s timeout, which is not fatal by itself.
+	if runtools.RunFatal(logger, []string{
 		"docker", "exec", anydbver_common.MakeContainerHostName(logger, namespace, name), "bash", "-c",
-		// Retry until Grafana's database is up. A fixed 30s wait failed as soon
-		// as the container ran with a CPU limit and started slower. Success is a
-		// real login, not grafana-cli's exit code: on PMM 3.11 it printed a
-		// password policy error, the deploy went on, and every pmm-client
-		// failed later with "Invalid username or password".
-		fmt.Sprintf("for i in $(seq 60); do sleep 5; "+
+		fmt.Sprintf("for i in $(seq 60); do curl -skf -o /dev/null https://127.0.0.1:%[2]s/v1/server/readyz && break; sleep 3; done; "+
+			"for i in $(seq 12); do "+
 			"curl -skf -o /dev/null -u 'admin:%[1]s' https://127.0.0.1:%[2]s/graph/api/user && exit 0; "+
-			"grafana-cli --config /etc/grafana/grafana.ini --homepath /usr/share/grafana --configOverrides cfg:default.paths.data=/srv/grafana admin reset-admin-password '%[1]s'; "+
-			"done; echo 'admin login still fails after 5 minutes' >&2; exit 1",
+			"GF_AUTH_BASIC_PASSWORD_POLICY=false grafana-cli --config /etc/grafana/grafana.ini --homepath /usr/share/grafana --configOverrides cfg:default.paths.data=/srv/grafana admin reset-admin-password '%[1]s'; "+
+			"sleep 5; done; echo 'admin login still fails' >&2; exit 1",
 			anydbver_common.ANYDBVER_DEFAULT_PASSWORD, pmmPort),
-	}, "Error changing password", ignoreMsg, true, env)
+	}, "Error changing password", ignoreMsg, true, env) != 0 {
+		logger.Fatalf("PMM Server %s: the admin login did not work within 5 minutes", anydbver_common.MakeContainerHostName(logger, namespace, name))
+	}
 
 	logPMMServerVersion(logger, anydbver_common.MakeContainerHostName(logger, namespace, name), pmmPort)
 
