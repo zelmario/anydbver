@@ -1,6 +1,6 @@
 # Products and aliases
 
-> Verified on 2026-10-20 against `anydbver_version.sql` and `anydbver deploy help keywords`. Run that command for the live, authoritative list.
+> Verified on 2026-12-18 against `anydbver_version.sql` and `anydbver deploy help keywords`. Run that command for the live, authoritative list.
 >
 > To discover deployable versions, prefer **`anydbver versions [software]`** (added in v0.1.37): `anydbver versions` for an overview, `anydbver versions psmdb` for the full per-major list, plus `--latest`, `--os`, `--arch`, `--all`, `--json`.
 
@@ -142,7 +142,7 @@ Operators and tools without rows fall back to the keyword's `arg_default`. The
 deploy log prints what it picked (`percona-server: no version given, deploying 9.7
 (newest LTS series)`). Check a series with
 `sqlite3 ~/.config/anydbver/anydbver_version.db "select * from version_series"`.
-Defaults on 2026-10-20:
+Defaults on 2026-12-18:
 
 | Product | `latest` resolves to |
 |---------|----------------------|
@@ -156,7 +156,7 @@ Defaults on 2026-10-20:
 | `mongodb`       | 9.0.x         |
 | `clickhouse`    | 26.8.x (LTS)  |
 | `pbm`           | newest 2.x    |
-| `mongot`        | newest 1.70.x |
+| `mongot`        | newest 1.79.x |
 | `pmm-client`    | newest 3.x    |
 | `k8s-pg`        | 3.1.0         |
 | `k8s-pxc`       | 1.20.0        |

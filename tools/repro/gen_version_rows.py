@@ -213,7 +213,9 @@ def mysql_url_tok(t, old, new, why):
     for c in cands:
         if exists(c): return c
     if 'mysql-shell' in fn:
-        a, b, c3 = (int(x) for x in new.split('.'))
+        parts = new.split('.')
+        if len(parts) != 3: log(f'  {why}: 4-part version {new}, mysql-shell fallback uses {".".join(parts[:3])}')
+        a, b, c3 = (int(x) for x in parts[:3])
         for pv in range(c3 - 1, max(c3 - 4, -1), -1):
             fb = fn.replace(new, f'{a}.{b}.{pv}')
             for base in ('https://cdn.mysql.com/archives/mysql-shell/', 'https://cdn.mysql.com/Downloads/MySQL-Shell/'):
